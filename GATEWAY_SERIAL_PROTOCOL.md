@@ -1,4 +1,4 @@
-# TreeWSN 2.2 · Giao tiếp Gateway và web
+# TreeWSN 2.3 · Giao tiếp Gateway và web
 
 Web chỉ mở USB Serial của Gateway (mặc định COM10, 115200, 8N1). Đóng Serial Monitor và Ghi_log.bat trước khi mở cổng. Tự kết nối lại khi cổng mất, loại phần dòng chưa đủ ở ranh giới mất kết nối. Mỗi dòng JSON là một bản tin, kết thúc bằng LF hoặc CRLF. Bỏ qua dòng khởi động của ROM, dòng lỗi định dạng và loại bản tin chưa hỗ trợ. Không giả định một lần đọc USB tương ứng đúng một dòng.
 
@@ -35,7 +35,7 @@ Trong network, `online + offline + never_seen = total_nodes`. recovering là m�
 
 ### Đo độ tin cậy
 
-Giữ riêng từng cặp id/session. Trong statistics, `uptime_ms` là lúc chụp bộ đếm tại nguồn. `received` và `max_seq` là số DATA duy nhất và seq cao nhất Gateway thấy trong phiên nguồn kể từ khi Gateway bắt đầu theo dõi. Chúng có thể khác phạm vi thời gian của nguồn. STATS dùng chung header 16 byte, loại 4, phần còn lại chứa 7 bộ đếm 32 bit. Node 3 chuyển tiếp STATS mà không ghi đè đường trả ACK. STATS không tăng seq DATA, không tạo mẫu hoặc đánh dấu node online.
+Giữ riêng từng cặp id/session. Trong statistics, `uptime_ms` là lúc chụp bộ đếm tại nguồn. `received` và `max_seq` là số DATA duy nhất và seq cao nhất Gateway thấy trong phiên nguồn kể từ khi Gateway bắt đầu theo dõi. Chúng có thể khác phạm vi thời gian của nguồn. STATS dùng chung header 16 byte, loại 4, phần còn lại chứa 7 bộ đếm 32 bit. Node 3 chuyển tiếp STATS mà không ghi đè đường trả ACK. PROBE và PROBE_REPLY chỉ kiểm tra từng chặng, không tạo bản tin sample hay tăng bộ đếm DATA. Mẫu bỏ qua khi chờ kiểm tra tuyến được tính vào skipped_samples. STATS không tăng seq DATA, không tạo mẫu hoặc đánh dấu node online.
 
 Chọn hai dòng statistics A, B của cùng nguồn và session, ghi log liên tục. Đếm N là số seq DATA hợp lệ duy nhất thỏa `A.queued < seq <= B.queued`, gồm gói về muộn. Δ là giá trị B trừ A.
 

@@ -1,4 +1,4 @@
-# EE4552 · TreeWSN v2.2
+# EE4552 · TreeWSN v2.3
 
 Web chỉ cần cổng Gateway. Xem [giao thức Serial](GATEWAY_SERIAL_PROTOCOL.md) và [JSONL mô phỏng](gateway_example.jsonl). Nạp cả 4 board để có địa chỉ nguồn, RSSI và bộ đếm từ nguồn. Dùng DEBUG ON để xem chẩn đoán, DEBUG OFF để tắt.
 
@@ -21,9 +21,15 @@ pio device monitor -p COM10 -b 115200
 
 Đổi COM theo máy. Không chỉ nhấn Upload mặc định vì mặc định là gateway. V1 không tương thích v2.
 
+## Kiểm tra tuyến v2.3
+
+Nạp đồng bộ cả 4 board. Bản 2.2 chưa hỗ trợ PROBE và PROBE_REPLY (loại 5 và 6, mỗi gói 44 byte). Khi chưa có phản hồi, mỗi node thử lại sau 1 giây nếu có địa chỉ đích và tuyến chưa hết hạn. Sau 3 lần mất ACK DATA liên tiếp hoặc lỗi xếp gửi DATA, node kiểm tra lại chặng của mình. Node 3 tạm dừng beacon và chuyển tiếp DATA khi kiểm tra lại. Giữ APS ACK tắt như 2.2.
+
+Đối chiếu LINK_PROBE, PROBE_BACK (ở Node 3), LINK_READY và ACK đầu tiên. LINK_READY chỉ xác nhận một chặng. Tính thời gian phục hồi từ khi cấp nguồn lại Node 3 đến ACK của từng node vì beacon có thể đến muộn hơn trước. So sánh cả skipped_samples và độ đầy đủ dữ liệu vì các mẫu bỏ qua khi chờ tuyến không tính vào PDR truyền.
+
 ## Lượt thử
 
-1. Reset Gateway, chờ bản tin network mỗi 5 giây. Trong 120 giây cho phép gia nhập, bật Node 3 rồi hai node khác. Reset Gateway để mở lại nếu cần. Kiểm tra JOIN cùng PAN và kênh. Node 3 phát BEACON mỗi giây trong 6 giây đầu sau join rồi mỗi 5 giây.
+1. Reset Gateway, chờ bản tin network mỗi 5 giây. Trong 120 giây cho phép gia nhập, bật Node 3 rồi hai node khác. Reset Gateway để mở lại nếu cần. Kiểm tra JOIN cùng PAN và kênh. Node 3 chỉ phát BEACON sau khi Gateway trả lời PROBE, mỗi giây trong 6 giây đầu sau LINK_READY rồi mỗi 5 giây. Node 1/2 kiểm tra hai chiều với Node 3 trước khi gửi DATA.
 2. Tìm online=3 và các sample có sensor_error=0. Node 3 phải có relay=null, hops=1. Node 1/2 khi qua Node 3 phải có relay=3, hops=2. Kiểm tra log TX của nguồn, FORWARD và ACK_BACK ở Node 3, sample tại Gateway, ACK tại nguồn. Ghép id/session/seq. Đừng kết luận từ mode hoặc LED. Log phản ánh chuyển tiếp ứng dụng với bán kính yêu cầu 1 từng lần gửi. Cần sniffer nếu muốn xác minh từng khung vật lý.
 3. Tắt Node 3 lần lượt 10, 60 và 300 giây. Sau 11,5 giây thiếu BEACON, node lá báo ROUTER_TIMEOUT. Thử 10 lần với Router, thử tắt Gateway 30–60 giây và tắt riêng từng node lá. Chờ online=3 và đủ ACK mới trước mỗi lượt.
 4. Gateway báo offline sau khoảng 3 chu kỳ + 1,5 giây. Theo dõi session mới và ghi thời điểm khôi phục theo đồng hồ PC.

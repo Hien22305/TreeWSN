@@ -25,7 +25,7 @@ struct {void restart(){abort();}} ESP;
 bool sampleReady=false;
 void sampleNow(){sampleReady=true;}
 bool nextSample(Frame& f){f.sampleMs=tick;bool ok=sampleReady;sampleReady=false;return ok;}
-void delay(int ms){tick+=ms;if(tick>=32000)throw 1;}
+void delay(int ms){tick+=ms;if(tick>=46000)throw 1;}
 bool radio::joined(){return tick<23000 || tick>=26000;}
 uint16_t radio::pan(){return 1;}
 uint8_t radio::channel(){return 20;}
@@ -34,12 +34,26 @@ unsigned logDrops(){return 0;}
 
 Frame sent; uint16_t target;
 bool sim=false;
-unsigned lastTx=0;
+unsigned lastTx=0, firstBeacon=0, lastProbe=0;
 bool radio::send(Frame f,uint16_t addr){
  assert(valid(f));
  if(sim){
-   assert(addr==(tick<16000 ? 301 : tick<20000 ? 302 : 303));
-   assert(tick<12500 || (tick>=16000 && tick<23000) || tick>=27000);
+   if(cfg::Node==3){
+     if(f.kind==BEACON){
+       assert(addr==65535 && tick>=14920);
+       if(!firstBeacon)firstBeacon=tick;
+       return true;
+     }
+     if(f.kind==PROBE_REPLY){assert(addr==201 && tick>=14920);puts("PROBE_BACK_OK");return true;}
+     assert(addr==0);
+     if(f.kind!=PROBE)assert(firstBeacon);
+   }else{
+     assert(addr==(tick<16000 ? 301 : tick<20000 ? 302 : 303));
+     if(tick>=27000 && tick<43020)assert(f.kind==PROBE);
+     if(tick>=43020 && f.kind==DATA)puts("LEAF_RESUMED");
+     assert(tick<12500 || (tick>=16000 && tick<23000) || tick>=27000);
+   }
+   if(f.kind==PROBE)lastProbe=tick;
    if(f.kind==STATS){
      auto c=counters(f);assert(c.queued==c.ackOK+c.timeouts);
      puts("STATS_FRAME");return true;
@@ -53,13 +67,26 @@ bool radio::receive(Rx& r){
  static unsigned readAt=0;
  if(tick==readAt)return false;
  readAt=tick;
- if(tick==1000 || tick==16000 || tick==16500 || tick==20000 || tick==27000){
+ if(cfg::Node==3 && (tick==2000 || tick==15100)){
+   Frame p;p.kind=PROBE;p.src=1;p.dst=3;p.session=17;p.seq=1;
+   r={p,tick,201,90};return true;
+ }
+ if(cfg::Node!=3 && (tick==1000 || tick==16000 || tick==16500 || tick==20000 || (tick>=27000 && (tick-27000)%5000==0))){
    Frame b;b.kind=BEACON;b.src=3;b.seq=1;b.session=(tick==1000||tick==16500)?123:456;
    r={b,tick,uint16_t(b.session==123?301:tick<20000?302:303),80};return true;
  }
  if(!lastTx)return false;
  unsigned age=tick-lastTx;
- Frame a=reply(sent);a.relay=3;a.hops=2;a.clockMs=tick;
+ if(sent.kind==PROBE){
+   Frame p=probeReply(sent);
+   if(age==5)p.session++;
+   else if(age==10)p.seq++;
+   else if(age==15){r={p,tick,999,80};return true;}
+   else if(age!=20 || (cfg::Node==3 && tick<14900) ||
+           (cfg::Node!=3 && tick>=27000 && tick<43020))return false;
+   r={p,tick,target,80};return true;
+ }
+ Frame a=reply(sent);if(cfg::Node!=3){a.relay=3;a.hops=2;}a.clockMs=tick;
  if(age==5)a.session++;
  else if(age==10)a.seq++;
  else if(age==15){r={a,tick,999,80};return true;}
@@ -162,6 +189,10 @@ void checkPaths(){
  tick=900;
 }
 void checkWeb(){
+ Frame ping;ping.kind=PROBE;ping.src=3;ping.dst=0;ping.session=77;ping.seq=88;
+ assert(valid(ping));process({ping,800,300,90});
+ assert(sent.kind==PROBE_REPLY && sent.seq==88 && target==300 && !nodes[3].session);
+ ping.dst=3;assert(!valid(ping));
  command("DEBUG ON");assert(radio::debug());
  command("DEBUG OFF");assert(!radio::debug());
  command("SET 1 STAR 2000 1 1");
@@ -223,6 +254,11 @@ void example(){
 }
 int main(){
 
+ if(cfg::Node==3){
+   sim=true;try{run(nullptr);}catch(int){}
+   assert(firstBeacon==14920 && lastProbe>=26000);
+   return 0;
+ }
  radio::checkCallbacks();
  checkHistory();checkPaths();checkWeb();
  sim=true;
@@ -248,8 +284,17 @@ with tempfile.TemporaryDirectory() as d:
     f=pathlib.Path(d)/'test.cpp'
     f.write_text(src)
     exe=f.with_suffix('.exe')
-    subprocess.run(['g++','-std=c++17','-DDEVICE_ID=1','-I',root/'include',f,root/'src/NodeManager.cpp','-o',exe],check=True)
-    lines=subprocess.check_output([exe],text=True).splitlines()
+    def simulate(device):
+        subprocess.run(['g++','-std=c++17',f'-DDEVICE_ID={device}','-I',root/'include',f,root/'src/NodeManager.cpp','-o',exe],check=True)
+        return subprocess.check_output([exe],text=True).splitlines()
+    router=simulate(3)
+    assert router.count('PROBE_BACK_OK')==1
+    for device in (2,1):
+        lines=simulate(device)
+        assert 'LEAF_RESUMED' in lines
+        assert any(x.startswith('LINK_RECHECK') for x in lines)
+        assert not any(x.startswith('TX ') and 'via=0' in x for x in lines)
+    print('PASS: delayed gateway, per-hop probes, strict recheck after three timeouts')
     cut=lines.index("BEGIN_EXAMPLE")
     example_lines=lines[cut+1:]
     lines=lines[:cut]

@@ -151,6 +151,10 @@ static void statistics(const Rx& r) {
 static void process(const Rx& r) {
   const Frame& f = r.frame;
   if (!r.address) return;
+  if (f.kind == PROBE && f.dst == 0) {
+    radio::send(probeReply(f), r.address);
+    return;
+  }
   if (f.kind == STATS) {
     if (!cfg::TREE_STRICT || f.src == 3 || f.relay == 3) statistics(r);
     return;
@@ -240,7 +244,7 @@ static void receiver(void*) {
 }
 static void networkStatus(uint32_t now, unsigned count, unsigned seen, unsigned recovering, bool open) {
   emitLine(
-      R"({"type":"network","firmware":"2.2","mode":"%s","id":0,"role":"GATEWAY","total_nodes":%u,"gw_ms":%lu,"channel":%u,"pan":%u,"online":%u,"never_seen":%u,"offline":%u,"recovering":%u,"join_open":%s,"debug":%s,"rx_drop":%lu,"log_drop":%u})",
+      R"({"type":"network","firmware":"2.3","mode":"%s","id":0,"role":"GATEWAY","total_nodes":%u,"gw_ms":%lu,"channel":%u,"pan":%u,"online":%u,"never_seen":%u,"offline":%u,"recovering":%u,"join_open":%s,"debug":%s,"rx_drop":%lu,"log_drop":%u})",
       cfg::TREE_STRICT ? "TREE_STRICT" : "TREE", cfg::MaxNodes, (unsigned long)now, radio::channel(), radio::pan(),
       count, cfg::MaxNodes - seen, seen - count, recovering, open ? "true" : "false",
       radio::debug() ? "true" : "false", (unsigned long)radio::drops(), logDrops());

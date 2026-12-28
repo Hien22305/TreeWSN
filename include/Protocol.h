@@ -4,7 +4,7 @@
 #include <cstddef>
 namespace wsn {
 // Wire v2. Little endian, fixed-width integers. No pointer or float on air.
-enum Kind : uint8_t { DATA = 1, ACK = 2, BEACON = 3, STATS = 4 };
+enum Kind : uint8_t { DATA = 1, ACK = 2, BEACON = 3, STATS = 4, PROBE = 5, PROBE_REPLY = 6 };
 struct __attribute__((packed)) Frame {
   uint16_t magic = 0x534e;
   uint8_t version = 2, kind = DATA, src = cfg::Node, dst = cfg::Gateway;
@@ -52,6 +52,11 @@ inline bool valid(const Frame& f) {
   if (f.magic != 0x534e || f.version != 2 || !f.session || !f.seq ||
       (f.relay == 3 ? f.hops != 2 : (f.relay != 255 || f.hops != 1)))
     return false;
+  if (f.kind == PROBE || f.kind == PROBE_REPLY) {
+    uint8_t child = f.kind == PROBE ? f.src : f.dst;
+    uint8_t parent = f.kind == PROBE ? f.dst : f.src;
+    return f.relay == 255 && child >= 1 && child <= 3 && parent == (child == 3 ? 0 : 3);
+  }
   if (f.kind == STATS) {
     auto c = counters(f);
     return f.dst == 0 && f.src >= 1 && f.src <= cfg::MaxNodes && !(f.src == 3 && f.relay == 3) &&
@@ -63,6 +68,12 @@ inline bool valid(const Frame& f) {
   if (!f.error && (f.temp100 < -4500 || f.temp100 > 13000 || f.rh100 > 10000)) return false;
   if (f.kind == DATA) return f.dst == 0 && f.src >= 1 && f.src <= cfg::MaxNodes;
   return f.kind == ACK && f.src == 0 && f.dst >= 1 && f.dst <= cfg::MaxNodes;
+}
+inline Frame probeReply(Frame f) {
+  f.kind = PROBE_REPLY;
+  f.dst = f.src;
+  f.src = f.dst == 3 ? 0 : 3;
+  return f;
 }
 inline Frame reply(Frame f) {
   f.kind = ACK;

@@ -76,6 +76,14 @@ static void run(void*) {
     if (!recovering) recoveryStart = at;
     recovering = true;
   };
+  // Keep link checks separate from DATA sequence numbers and ACK accounting.
+  bool ready = !cfg::TREE_STRICT, probing = false;
+  uint32_t probeSeq = 0, probeAt = 0, probeDue = 0;
+  auto invalidate = [&]() {
+    ready = !cfg::TREE_STRICT;
+    probing = false;
+    probeDue = millis();
+  };
   Frame config, tx;
   unsigned fails = 0;
   for (;;) {
@@ -85,6 +93,8 @@ static void run(void*) {
       emitLine("NETWORK_LOST id=%u session=%lu ms=%lu", cfg::Node, (unsigned long)session, (unsigned long)now);
       startRecovery(now);
       joined = false;
+      invalidate();
+      fails = 0;
       router = 0;
       retry = 0;
       if (pending) {
@@ -99,6 +109,7 @@ static void run(void*) {
       if (everJoined) emitLine("REJOIN_SUCCESS id=%u ms=%lu", cfg::Node, (unsigned long)now);
       everJoined = true;
       joined = true;
+      invalidate();
       lastOK = now;
       next = now + 200 * cfg::Node;
       beacon = now;
@@ -110,9 +121,26 @@ static void run(void*) {
     while (radio::receive(r)) {
       if (!joined) continue;
       const auto& a = r.frame;
-      if (cfg::Node == 3)
-        route(r);
-      else if (a.kind == BEACON) {
+      if (a.kind == PROBE_REPLY) {
+        if (probing && r.address == router && a.dst == cfg::Node && a.session == session &&
+            a.seq == probeSeq && r.at - probeAt < 1000 &&
+            (cfg::Node == 3 || (!expired && r.at - seen < cfg::BeaconExpiry))) {
+          ready = true;
+          probing = false;
+          fails = 0;
+          next = r.at + 200 * (cfg::Node - 1);
+          if (cfg::Node == 3) beacon = joinedAt = r.at;
+          emitLine("LINK_READY id=%u addr=%u probe=%lu rtt_ms=%lu", cfg::Node, router,
+                   (unsigned long)probeSeq, (unsigned long)(r.at - probeAt));
+        }
+        continue;
+      }
+      if (cfg::Node == 3) {
+        if (a.kind == PROBE && a.dst == 3 && r.address && ready) {
+          bool ok = radio::send(probeReply(a), r.address);
+          emitLine("PROBE_BACK id=%u addr=%u probe=%lu queued=%d", a.src, r.address, (unsigned long)a.seq, ok);
+        } else if (ready || a.kind == ACK) route(r);
+      } else if (a.kind == BEACON) {
         const char* problem = !r.address ? "ZERO_ADDR" : a.session == oldRouterSession ? "OLD_SESSION" :
                               millis() - r.at >= cfg::BeaconExpiry ? "EXPIRED" : nullptr;
         emitLine("%s ms=%lu id=%u addr=%u session=%lu seq=%lu lqi=%d reason=%s",
@@ -133,11 +161,12 @@ static void run(void*) {
                    (unsigned long)r.at, cfg::Node, r.address, (unsigned long)a.session);
           if (routerSession && routerSession != a.session) oldRouterSession = routerSession;
           if (changed || expired) startRecovery(r.at);
+          invalidate();
           routerSession = a.session;
           expired = false;
           retry = 0;
           fails = 0;
-          next = r.at + 200 * (cfg::Node - 1);
+          next = probeDue = r.at + 200 * (cfg::Node - 1);
         }
         router = r.address;
         seen = r.at;
@@ -174,7 +203,7 @@ static void run(void*) {
       config.led = a.led;
       config.revision = a.revision;
       enableLED(a.led);
-      if (target) fails = 0;
+      fails = 0;
       // Align sampling to the coordinator clock. Filter small scheduling jitter.
       int32_t offset = 200 * (cfg::Node - 1) - (int32_t)(a.clockMs % a.interval);
       while (offset < ((int)a.interval / 2)) offset += a.interval;
@@ -183,7 +212,7 @@ static void run(void*) {
                config.previousRtt, target ? 3 : 0, (unsigned long)config.revision);
     }
     now = millis();
-    if (joined && cfg::Node == 3 && (int32_t)(now - beacon) >= 0) {
+    if (joined && ready && cfg::Node == 3 && (int32_t)(now - beacon) >= 0) {
       Frame msg;
       msg.kind = BEACON;
       msg.session = session;
@@ -193,6 +222,7 @@ static void run(void*) {
     }
     if (router && !expired && now - seen >= cfg::BeaconExpiry) {
       expired = true;
+      invalidate();
       startRecovery(now);
       emitLine("ROUTER_TIMEOUT id=%u router=%u age_ms=%lu", cfg::Node, router, (unsigned long)(now - seen));
     }
@@ -202,10 +232,26 @@ static void run(void*) {
       startRecovery(sent);
       emitLine("ACK_TIMEOUT id=%u session=%lu seq=%lu addr=%u", cfg::Node, (unsigned long)session,
                (unsigned long)tx.seq, target);
-      if (target && ++fails >= 3 && !cfg::TREE_STRICT) {
+      ++fails;
+      if (cfg::TREE_STRICT && fails >= 3) {
+        invalidate();
+        emitLine("LINK_RECHECK id=%u addr=%u", cfg::Node, target);
+      } else if (!cfg::TREE_STRICT && target && fails >= 3) {
         retry = now + 15000;
         fails = 0;
       }
+    }
+    if (joined && !ready && !pending && (cfg::Node == 3 || (router && !expired)) &&
+        (int32_t)(now - probeDue) >= 0) {
+      Frame probe;
+      probe.kind = PROBE;
+      probe.dst = cfg::Node == 3 ? 0 : 3;
+      probe.session = session;
+      probe.seq = ++probeSeq;
+      probeAt = now;
+      probeDue = now + 1000;
+      probing = radio::send(probe, router);
+      emitLine("LINK_PROBE id=%u addr=%u probe=%lu queued=%d", cfg::Node, router, (unsigned long)probeSeq, probing);
     }
     if ((int32_t)(now - statsAt) >= 0) {
       statsAt = now + 5000;
@@ -216,7 +262,7 @@ static void run(void*) {
                config.interval, (unsigned long)aborted);
     }
     // Snapshot only completed transactions. DATA and BEACON take priority.
-    if (joined && !pending && seq && (int32_t)(now - nextReport) >= 0 &&
+    if (joined && ready && !pending && seq && (int32_t)(now - nextReport) >= 0 &&
         (int32_t)(next - now) > 200 && (cfg::Node == 3 || (router && !expired))) {
       nextReport = now + 10000;
       Frame report = statsFrame(session, now, {seq, skipped, errors, ackOK, timeouts, recoveries, recoveryMs});
@@ -244,8 +290,9 @@ static void run(void*) {
       tx.seq = seq + 1;
       if (retry && (int32_t)(now - retry) >= 0) retry = 0;
       target = (cfg::Node != 3 && config.tree && router && !expired && now - seen < cfg::BeaconExpiry && !retry) ? router : 0;
-      bool blocked = cfg::TREE_STRICT && cfg::Node != 3 && !target;
-      const char* reason = target ? "RELAY" : cfg::Node == 3 ? "OWN_DATA" : !config.tree ? "STAR" :
+      bool blocked = !ready || (cfg::TREE_STRICT && cfg::Node != 3 && !target);
+      const char* reason = !ready && (cfg::Node == 3 || (router && !expired)) ? "LINK_CHECK" :
+                           target ? "RELAY" : cfg::Node == 3 ? "OWN_DATA" : !config.tree ? "STAR" :
                            !router ? "NO_BEACON" : expired || now - seen >= cfg::BeaconExpiry ? "BEACON_EXPIRED" :
                            "RETRY_WAIT";
       if (!lastReason || strcmp(lastReason, reason) || lastTarget != target) {
@@ -257,6 +304,7 @@ static void run(void*) {
         lastTarget = target;
       }
       if (blocked) {
+        show(RECOVERING);
         ++skipped;
         emitLine("TREE_WAIT ms=%lu id=%u reason=%s router=%u", (unsigned long)now, cfg::Node, reason, router);
         continue;
@@ -269,7 +317,8 @@ static void run(void*) {
                  (unsigned long)session, (unsigned long)seq, target ? 3 : 0, tx.temp100 / 100.,
                  tx.rh100 / 100., tx.error);
       } else {
-        if (target && !cfg::TREE_STRICT) retry = now + 15000;
+        if (cfg::TREE_STRICT) invalidate();
+        else if (target) retry = now + 15000;
         ++errors;
         startRecovery(now);
         emitLine("SEND_ERROR id=%u session=%lu seq=%lu addr=%u", cfg::Node, (unsigned long)session,
@@ -277,7 +326,7 @@ static void run(void*) {
       }
     }
     bool lost = now - lastOK > 3UL * config.interval + 1500;
-    bool searching = cfg::TREE_STRICT && cfg::Node != 3 && (!router || expired);
+    bool searching = !ready;
     show(!joined ? (everJoined ? REJOINING : SEARCH) : searching ? RECOVERING :
          lost ? LOST : tx.error ? SENSOR_FAIL : recovering || !config.previousSeq ? RECOVERING : READY);
     if (!cfg::TREE_STRICT && now - lastOK > max(90000UL, 5UL * config.interval)) ESP.restart();
