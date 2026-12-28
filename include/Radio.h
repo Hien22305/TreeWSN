@@ -1,6 +1,9 @@
 #pragma once
 #include "Protocol.h"
 namespace radio {
+void setDebug(bool enabled);
+bool debug();
+int neighborRssi(uint16_t address);
 bool begin();
 bool joined();
 bool send(wsn::Frame frame, uint16_t target);

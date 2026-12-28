@@ -9,6 +9,19 @@ extern bool zb_apsde_data_indication_handler(esp_zb_apsde_data_ind_t);
 namespace radio {
 static QueueHandle_t inbox;
 static std::atomic<uint32_t> lost{0};
+static std::atomic<bool> verbose{cfg::Node != 0};
+void setDebug(bool enabled) { verbose = enabled; }
+bool debug() { return verbose.load(); }
+// Written and read only by the radio receiver task. 127 denotes unknown.
+static esp_zb_nwk_neighbor_info_t neighbors[8];
+static unsigned neighborCount;
+static uint32_t neighborAt;
+int neighborRssi(uint16_t address) {
+  if (millis() - neighborAt <= 15000)
+    for (unsigned i = 0; i < neighborCount; ++i)
+      if (neighbors[i].short_addr == address && neighbors[i].rssi < 0) return neighbors[i].rssi;
+  return 127;
+}
 // Keep formatting and Serial work out of the Zigbee callbacks.
 struct BeaconEvent {
   uint32_t at, session, seq, length;
@@ -112,7 +125,7 @@ bool begin() {
   if (!inbox || !Zigbee.addEndpoint(&endpoint)) return false;
   Zigbee.setPrimaryChannelMask(1UL << cfg::Channel);
   if (!Zigbee.begin(cfg::Node == 0 ? ZIGBEE_COORDINATOR : ZIGBEE_ROUTER, false)) return false;
-  emitLine(R"({"type":"firmware","version":"2.1","id":%u,"tree_strict":%s,"aps_ack":%s})",
+  if (debug()) emitLine(R"({"type":"firmware","version":"2.2","id":%u,"tree_strict":%s,"aps_ack":%s})",
            cfg::Node, cfg::TREE_STRICT ? "true" : "false", cfg::ApsAck ? "true" : "false");
 #if DEVICE_ID == 0
   esp_zb_lock_acquire(portMAX_DELAY);
@@ -153,11 +166,10 @@ bool joined() {
   return connected;
 }
 static void logNetwork(uint32_t now) {
-  esp_zb_nwk_neighbor_info_t neighbors[8];
   esp_zb_nwk_info_iterator_t it = ESP_ZB_NWK_INFO_ITERATOR_INIT;
   unsigned count = 0;
   if (!esp_zb_lock_acquire(0)) {
-    emitLine(R"({"type":"NETWORK","id":%u,"ms":%lu,"error":"lock_busy"})", cfg::Node, (unsigned long)now);
+    if (debug()) emitLine(R"({"type":"NETWORK","id":%u,"ms":%lu,"error":"lock_busy"})", cfg::Node, (unsigned long)now);
     return;
   }
   auto addr = esp_zb_get_short_address();
@@ -167,6 +179,9 @@ static void logNetwork(uint32_t now) {
   while (count < 8 && (status = esp_zb_nwk_get_next_neighbor(&it, &neighbors[count])) == ESP_OK)
     ++count;
   esp_zb_lock_release();
+  neighborCount = count;
+  neighborAt = now;
+  if (!debug()) return;
   emitLine(R"({"type":"NETWORK","id":%u,"ms":%lu,"addr":%u,"pan":%u,"channel":%u,"neighbors":%u,"limited":%s,"error":%d,"diag_drop":%u,"rx_drop":%u,"log_drop":%u})",
            cfg::Node, (unsigned long)now, addr, panId, ch, count, count == 8 ? "true" : "false",
            status == ESP_ERR_NOT_FOUND ? 0 : status, eventDrops.load(), lost.load(), logDrops());
@@ -185,6 +200,7 @@ bool receive(wsn::Rx& r) {
   }
   BeaconEvent e;
   if ((int32_t)(now - nextLog) >= 0 && xQueueReceive(events, &e, 0) == pdTRUE) {
+    if (!debug()) return xQueueReceive(inbox, &r, 0) == pdTRUE;
     nextLog = now + 40;
     if (e.confirmation)
       emitLine(R"({"type":"%s","ms":%lu,"device":%u,"id":%u,"addr":%u,"session":%lu,"seq":%lu,"status":%u})",

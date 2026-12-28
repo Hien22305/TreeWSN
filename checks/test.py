@@ -1,5 +1,5 @@
 """Run with Python 3 and g++ on a PC. No RF hardware simulated."""
-import json,subprocess,tempfile,pathlib
+import json,subprocess,tempfile,pathlib,sys
 root=pathlib.Path(__file__).resolve().parents[1]
 def part(name,start,end):
     s=(root/'src'/name).read_text()
@@ -29,17 +29,24 @@ void delay(int ms){tick+=ms;if(tick>=32000)throw 1;}
 bool radio::joined(){return tick<23000 || tick>=26000;}
 uint16_t radio::pan(){return 1;}
 uint8_t radio::channel(){return 20;}
+uint32_t radio::drops(){return 0;}
+unsigned logDrops(){return 0;}
 
 Frame sent; uint16_t target;
 bool sim=false;
 unsigned lastTx=0;
 bool radio::send(Frame f,uint16_t addr){
- assert(valid(f));sent=f;target=addr;
+ assert(valid(f));
  if(sim){
    assert(addr==(tick<16000 ? 301 : tick<20000 ? 302 : 303));
    assert(tick<12500 || (tick>=16000 && tick<23000) || tick>=27000);
+   if(f.kind==STATS){
+     auto c=counters(f);assert(c.queued==c.ackOK+c.timeouts);
+     puts("STATS_FRAME");return true;
+   }
    lastTx=tick;
  }
+ sent=f;target=addr;
  return true;
 }
 bool radio::receive(Rx& r){
@@ -60,11 +67,15 @@ bool radio::receive(Rx& r){
  r={a,tick,target,80};return true;
 }
 void emitLine(const char* fmt,...){
- char buf[768];va_list a;va_start(a,fmt);int n=vsnprintf(buf,sizeof buf,fmt,a);va_end(a);
- assert(n>0&&n<768);puts(buf);
+ char buf[1152];va_list a;va_start(a,fmt);int n=vsnprintf(buf,sizeof buf,fmt,a);va_end(a);
+ assert(n>0&&n<1152);puts(buf);
 }
 NodeState nodes[4]; Frame desired[4];
 namespace radio {
+bool verbose=false;
+bool debug(){return verbose;}
+void setDebug(bool on){verbose=on;}
+int neighborRssi(uint16_t addr){return addr==300?-61:addr==201?-68:127;}
 using QueueHandle_t=int;
 constexpr int pdTRUE=1,ESP_ZB_AF_HA_PROFILE_ID=260;
 int inbox=1,lost=0;
@@ -114,18 +125,26 @@ void checkCallbacks(){
 }
 '''
 src+=part("ZigbeeNode.cpp","struct ReturnPath","void startNode")
-src+=part("ZigbeeGateway.cpp","static void process","static void receiver")
+src+=part("ZigbeeGateway.cpp","struct Command","static void commands()")
+src+=part("ZigbeeGateway.cpp","static const char* role","static void receiver")
+src+=part("ZigbeeGateway.cpp","static void networkStatus","static void monitor")
 src+=r'''
 void checkHistory(){
  NodeState n;Frame f;f.session=41;f.seq=1;
+ assert(!strcmp(n.status(),"NEVER_SEEN"));
+ nodeStatus(1,n,0);
  n.accept(f,100);f.seq=3;f.previousSeq=1;f.previousRtt=44;
  n.accept(f,200);assert(n.newRtt && n.gaps()==1);
  assert(n.expire(7800));f.seq=2;
  n.accept(f,7900);assert(!n.latest && !n.online && n.lastSeen==200 && !n.gaps());
+ assert(n.lastSample.seq==3 && n.lastDataAt==200 && !strcmp(n.status(),"OFFLINE"));
+ nodeStatus(1,n,7900);
  assert(n.outOfOrder==1 && n.latePackets==1 && !n.newRtt);
  f.seq=4;n.accept(f,8000);assert(!n.online && !n.newRtt);
+ assert(n.lastDataAt==8000 && !strcmp(n.status(),"RECOVERING"));
  f.seq=5;f.previousSeq=4;n.accept(f,8100);
  assert(n.online && n.newRtt && n.recoveryCount==1 && n.recoveryMs==300);
+ assert(!strcmp(n.status(),"ONLINE"));
  f.seq=70;n.accept(f,8200);f.seq=5;
  assert(n.accept(f,8300)==Result::Stale && n.latePackets==2);
  assert(n.expire(16000));f.session=42;f.seq=1;f.previousSeq=0;
@@ -142,10 +161,70 @@ void checkPaths(){
  tick=2400;route({ack2,2400,0,60});assert(sent.seq==10);
  tick=900;
 }
+void checkWeb(){
+ command("DEBUG ON");assert(radio::debug());
+ command("DEBUG OFF");assert(!radio::debug());
+ command("SET 1 STAR 2000 1 1");
+ command("SET 1 TREE 1999 1 1");
+ command("SET 1 TREE 5000 0 3");
+ command("SET 1 TREE 5000 0 2");
+ assert(commandsById[1].pending && desired[1].revision==3);
+ Frame f;f.src=1;f.session=700;f.seq=1;f.error=3;
+ route({f,850,201,90});process({sent,860,300,105});
+ assert(sent.kind==ACK && sent.clockMs==tick && sent.revision==3 && commandsById[1].pending);
+ f=desired[1];f.src=1;f.session=700;f.seq=2;
+ route({f,880,201,90});process({sent,890,300,105});
+ assert(!commandsById[1].pending);
+ nodeStatus(1,nodes[1],950);
+ Frame report=statsFrame(700,10000,{18,2,1,15,2,1,450});
+ report.src=f.src;
+ assert(valid(report));
+ route({report,900,201,98});
+ assert(sent.kind==STATS && sent.relay==3 && target==0);
+ Frame forwarded=sent;
+ process({forwarded,910,300,100});
+ process({forwarded,920,300,100});
+ forwarded.seq--;process({forwarded,930,300,100});
+ forwarded.session++;process({forwarded,940,300,100});
+ assert(sent.kind==STATS && nodes[1].received==2 && nodes[1].lastSeen==890);
+ command("SET 1 TREE 6000 1 4");command("SET 1 TREE 7000 1 5");
+ expireCommands(tick+23000);assert(commandsById[1].expired);
+ for(unsigned i=1;i<=3;i++){nodes[i]={};desired[i]={};commandsById[i]={};}
+ memset(paths,0,sizeof paths);
+}
+void example(){
+ puts("BEGIN_EXAMPLE");
+ for(unsigned id=1;id<=3;++id){nodes[id]={};desired[id]={};commandsById[id]={};}
+ networkStatus(100,0,0,0,true);
+ for(unsigned id=1;id<=3;++id)nodeStatus(id,nodes[id],100);
+ for(unsigned round=1;round<=10;++round){
+   for(unsigned id=1;id<=3;++id){
+     tick=2000*round+200*(id-1);
+     Frame f;f.src=id;f.session=9000+id;f.seq=round;f.sampleMs=tick-40;
+     f.temp100=2350+10*id+round;f.rh100=5000+id;
+     if(id!=3){f.relay=3;f.hops=2;f.firstLqi=90;f.clockMs=firstLink(200+id,-68);}
+     if(round>1){f.previousSeq=round-1;f.previousRtt=id==3?20:40;}
+     if(id==2 && round==3)f.error=3;
+     if(id==1 && round>=3){f.led=0;f.revision=1;}
+     process({f,tick,300,100});
+   }
+   if(round==1)command("SET 1 TREE 2000 0 1");
+   if(round==2 || round==5 || round==7 || round==10){
+     tick=round*2000+500;
+     networkStatus(tick,3,3,0,true);
+     for(unsigned id=1;id<=3;++id)nodeStatus(id,nodes[id],tick);
+   }
+   if(round%5==0)for(unsigned id=1;id<=3;++id){
+     Frame f=statsFrame(9000+id,tick,{round,0,0,round,0,0,0});
+     f.src=id;if(id<3){f.relay=3;f.hops=2;}
+     process({f,tick+id*100,300,100});
+   }
+ }
+}
 int main(){
 
  radio::checkCallbacks();
- checkHistory();checkPaths();
+ checkHistory();checkPaths();checkWeb();
  sim=true;
  try{run(nullptr);}catch(int){}
  sim=false;tick=900;
@@ -162,6 +241,7 @@ int main(){
  process({f,50,addr,80});assert(target==addr&&nodes[i].gaps()==1);
  assert(!nodes[i].expire(1000)&&nodes[i].expire(20000));
  }
+ example();
 }
 '''
 with tempfile.TemporaryDirectory() as d:
@@ -170,6 +250,17 @@ with tempfile.TemporaryDirectory() as d:
     exe=f.with_suffix('.exe')
     subprocess.run(['g++','-std=c++17','-DDEVICE_ID=1','-I',root/'include',f,root/'src/NodeManager.cpp','-o',exe],check=True)
     lines=subprocess.check_output([exe],text=True).splitlines()
+    cut=lines.index("BEGIN_EXAMPLE")
+    example_lines=lines[cut+1:]
+    lines=lines[:cut]
+    assert "STATS_FRAME" in lines
+    demo=[json.loads(line) for line in example_lines]
+    assert {x['type'] for x in demo}=={'network','node_status','statistics','config','event','sample'}
+    assert [x['status'] for x in demo if x['type']=='config']==['PENDING','APPLIED']
+    path=root/'gateway_example.jsonl'
+    if '--write-example' in sys.argv:
+        path.write_text('\n'.join(example_lines)+'\n',encoding='utf8')
+    assert path.read_text(encoding='utf8').splitlines()==example_lines
     assert any(x.startswith('BEACON_RX ') and 'addr=301 ' in x for x in lines)
     for event in ['NO_BEACON','ROUTER_DISCOVERED','ROUTER_TIMEOUT','BEACON_EXPIRED',
                   'ROUTER_RECOVERED','ROUTER_ADDRESS_UPDATE','REJOIN_SUCCESS','NETWORK_LOST','RECOVERY_COMPLETE',
@@ -185,6 +276,20 @@ with tempfile.TemporaryDirectory() as d:
     print('PASS: strict outage, changed router, rejoin, ACK rejection, return paths, history')
     data=[json.loads(x) for x in lines if x.startswith('{')]
     samples=[x for x in data if x['type']=='sample']
+    unseen,offline,active=[x for x in data if x['type']=='node_status']
+    assert unseen['age_ms'] is None and unseen['route'] is None
+    assert offline['seq']==3 and offline['age_ms']==7700 and not offline['online']
+    assert active['source_addr']==201 and active['last_hop_addr']==300
+    assert active['rssi_source_router']==-68 and active['rssi_last_hop']==-61
+    assert [x['status'] for x in data if x['type']=='config']==[
+        'REJECTED','REJECTED','PENDING','REJECTED','APPLIED','PENDING','SUPERSEDED','PENDING','EXPIRED']
+    assert offline['temp_c'] is None and active['temp_c']==0
+    assert next(x for x in data if x.get('code')=='old_revision')['last_revision']==3
+    stats,=[x for x in data if x['type']=='statistics']
+    assert stats['sample_total']==21 and stats['ack_abort']==1 and stats['recovery_ms']==450
+    assert samples[0]['temp_c'] is None and samples[0]['sensor_status']=='CRC_ERROR'
+    assert samples[1]['applied']
+    samples=samples[2:]
     assert len(samples)==4
     for a,b in zip(samples[::2],samples[1::2]):
         assert a['hops']==2 and a['relay']==3 and a['lqi_source_router']==99 and a['lqi']==120 and not a['applied']

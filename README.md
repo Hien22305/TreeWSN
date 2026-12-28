@@ -1,4 +1,6 @@
-# EE4552 · TreeWSN v2.1
+# EE4552 · TreeWSN v2.2
+
+Web chỉ cần cổng Gateway. Xem [giao thức Serial](GATEWAY_SERIAL_PROTOCOL.md) và [JSONL mô phỏng](gateway_example.jsonl). Nạp cả 4 board để có địa chỉ nguồn, RSSI và bộ đếm từ nguồn. Dùng DEBUG ON để xem chẩn đoán, DEBUG OFF để tắt.
 
 Một thư mục PlatformIO, bốn môi trường độc lập. Bản thử USB cho 4 ESP32-C6 N16. Gateway là Coordinator. Cả ba thiết bị đo là Zigbee Router luôn thức. Chỉ Node 3 chuyển tiếp dữ liệu ứng dụng. Đây là cây logic trên Zigbee, không ép quan hệ cha con ở lớp mạng. Chưa dùng để đánh giá pin của Sleepy End Device.
 
@@ -21,7 +23,7 @@ pio device monitor -p COM10 -b 115200
 
 ## Lượt thử
 
-1. Reset Gateway, chờ bản tin gateway mỗi 5 giây. Trong 120 giây cho phép gia nhập, bật Node 3 rồi hai node khác. Reset Gateway để mở lại nếu cần. Kiểm tra JOIN cùng PAN và kênh. Node 3 phát BEACON mỗi giây trong 6 giây đầu sau join rồi mỗi 5 giây.
+1. Reset Gateway, chờ bản tin network mỗi 5 giây. Trong 120 giây cho phép gia nhập, bật Node 3 rồi hai node khác. Reset Gateway để mở lại nếu cần. Kiểm tra JOIN cùng PAN và kênh. Node 3 phát BEACON mỗi giây trong 6 giây đầu sau join rồi mỗi 5 giây.
 2. Tìm online=3 và các sample có sensor_error=0. Node 3 phải có relay=null, hops=1. Node 1/2 khi qua Node 3 phải có relay=3, hops=2. Kiểm tra log TX của nguồn, FORWARD và ACK_BACK ở Node 3, sample tại Gateway, ACK tại nguồn. Ghép id/session/seq. Đừng kết luận từ mode hoặc LED. Log phản ánh chuyển tiếp ứng dụng với bán kính yêu cầu 1 từng lần gửi. Cần sniffer nếu muốn xác minh từng khung vật lý.
 3. Tắt Node 3 lần lượt 10, 60 và 300 giây. Sau 11,5 giây thiếu BEACON, node lá báo ROUTER_TIMEOUT. Thử 10 lần với Router, thử tắt Gateway 30–60 giây và tắt riêng từng node lá. Chờ online=3 và đủ ACK mới trước mỗi lượt.
 4. Gateway báo offline sau khoảng 3 chu kỳ + 1,5 giây. Theo dõi session mới và ghi thời điểm khôi phục theo đồng hồ PC.
@@ -37,7 +39,7 @@ SET 2 TREE 2000 1 4
 SET 3 TREE 5000 0 5
 ```
 
-Gateway báo queued, gửi cấu hình kèm ACK. Chỉ coi đã áp dụng khi sample tiếp theo có đúng revision và applied=true. Lệnh mới nhất thay lệnh cũ cùng ID. Cấu hình lưu RAM, Gateway khởi động lại trả về TREE, 2000 ms, LED bật. Node 3 luôn gửi trực tiếp và luôn sẵn sàng chuyển tiếp dù mode của nó là gì. Muốn đổi toàn bộ luồng, đổi cả 1 và 2. Khi cùng chu kỳ, mốc lấy mẫu mục tiêu theo đồng hồ Gateway lệch 0/200/400 ms, có sai số do độ trễ ACK, không phải đồng bộ chính xác.
+Gateway báo PENDING, gửi cấu hình kèm ACK, báo APPLIED khi mẫu mới xác nhận đúng revision và giá trị. Cấu hình lưu RAM, Gateway khởi động lại trả về TREE, 2000 ms, LED bật. Node 3 gửi mẫu riêng trực tiếp. Khi cùng chu kỳ, mốc lấy mẫu mục tiêu theo đồng hồ Gateway lệch 0/200/400 ms, có sai số do độ trễ ACK.
 
 ## Log và mã nguồn
 
@@ -48,9 +50,9 @@ Gateway báo queued, gửi cấu hình kèm ACK. Chỉ coi đã áp dụng khi s
 
 ## Thu log và phân tích
 
-Đóng monitor, chạy Ghi_log.bat và kiểm tra cả 4 cổng có dữ liệu. Nếu đổi COM, sửa PORTS trong capture_serial.py. Nhấn Enter để lưu ZIP gồm 4 log và summary.csv. Kiểm tra PORT RETRY, rx_drop, diag_drop và log_drop.
+Đóng monitor, chạy Ghi_log.bat. Nếu đổi COM, sửa PORTS trong capture_serial.py. Nhấn Enter để lưu ZIP gồm 4 log và summary.csv. Khi chỉ kết nối USB của Gateway, các cổng node sẽ báo RETRY và thiếu dữ liệu. Để kiểm tra đối chiếu từng chặng, ghi đồng thời cả 4 cổng. Kiểm tra PORT RETRY, rx_drop, diag_drop (khi bật debug) và log_drop.
 
 - Sau offline, Gateway ghi mẫu trở lại ngay, chờ rtt_seq mới thuộc loạt DATA sau gián đoạn trước khi báo online. RECOVERY_COMPLETE tại Gateway tính từ offline đến mẫu mang bằng chứng ACK. Tại node tính từ giao dịch lỗi hoặc lúc phát hiện mất mạng/tuyến đến ACK hợp lệ. Hai mốc khác nhau.
 - Chỉ cập nhật hiển thị khi is_latest và online đều true. Gói muộn trong cửa sổ 64 được lưu lịch sử, bù gaps và tăng out_of_order. late_packets tính cả gói cùng phiên nằm ngoài cửa sổ. Tổng hợp RTT khi rtt_new=true, ghép id/session/rtt_seq.
 - cfg::ApsAck=false là thử nghiệm giảm gửi lại APS quá hạn. ACK ứng dụng vẫn có hạn 1500 ms. Đặt true trên cả bốn board để so sánh. Các sự kiện *_CONFIRM biểu thị kết quả từ stack, chưa chứng minh ACK ứng dụng.
-- STATS mỗi 5 giây. summary.csv chia theo id và session. received_full_log đếm mẫu duy nhất trong toàn log Gateway. Tỷ lệ dùng chênh lệch giữa STATS đầu và cuối mỗi phiên, bỏ phần biên chưa có STATS. PDR tính theo số seq duy nhất nhận trong khoảng (queued đầu, queued cuối] chia số mẫu stack nhận gửi. Độ đầy đủ chia cho số mẫu thực đo, gồm cả mẫu bị bỏ vì thiếu tuyến, không tính lúc nguồn tắt. ACK tính theo ack_ok / (ack_ok + ack_timeout + ack_abort) cho giao dịch kết thúc trong khoảng. send_error tính riêng. Thiếu STATS thì để trống tỷ lệ. Khi mất cổng Gateway, kết quả chỉ phản ánh phần ghi được.
+- Node ghi STATS mỗi 5 giây. Nếu thiếu hai mốc STATS tại node, summary.csv dùng bản tin statistics từ Gateway (khoảng 10 giây/lần). Mỗi dòng ứng với một id và session. received_full_log đếm mẫu duy nhất trong toàn log Gateway. Tỷ lệ dùng chênh lệch giữa hai mốc đầu và cuối mỗi phiên. PDR tính theo số seq duy nhất nhận trong khoảng (queued đầu, queued cuối] chia số mẫu stack nhận gửi. Độ đầy đủ chia cho số mẫu thực đo, gồm cả mẫu bị bỏ vì thiếu tuyến, không tính lúc nguồn tắt. ACK tính theo ack_ok / (ack_ok + ack_timeout + ack_abort) cho giao dịch kết thúc trong khoảng. send_error tính riêng. Thiếu hai mốc hoặc mẫu số bằng 0 thì để trống tỷ lệ. Khi mất cổng Gateway, kết quả chỉ phản ánh phần ghi được.

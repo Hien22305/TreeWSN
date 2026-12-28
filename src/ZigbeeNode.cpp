@@ -14,6 +14,12 @@ static ReturnPath paths[3][4];
 // Forward only leaf DATA and the matching coordinator ACK.
 static void route(const Rx& r) {
   Frame f = r.frame;
+  if (f.kind == STATS && f.src <= 2 && f.relay == 255 && r.address) {
+    f.relay = 3;
+    f.hops = 2;
+    radio::send(f, 0);
+    return;
+  }
   if (f.kind == DATA && f.src <= 2 && f.relay == 255 && r.address != 0) {
     if (millis() - r.at >= cfg::AckLimit) {
       emitLine("FORWARD_EXPIRED id=%u session=%lu seq=%lu", f.src, (unsigned long)f.session, (unsigned long)f.seq);
@@ -32,6 +38,7 @@ static void route(const Rx& r) {
     f.relay = 3;
     f.hops = 2;
     f.firstLqi = r.lqi;
+    f.clockMs = firstLink(r.address, radio::neighborRssi(r.address));
     bool ok = radio::send(f, 0);
     if (!ok) *path = {};
     emitLine("FORWARD id=%u session=%lu seq=%lu from=%u lqi=%d queued=%d forward_delay_ms=%lu", f.src,
@@ -64,6 +71,7 @@ static void run(void*) {
   bool pending = false, joined = false, everJoined = false, expired = false, recovering = false;
   uint32_t routerSession = 0, oldRouterSession = 0, joinedAt = 0, recoveryStart = 0;
   uint32_t samples = 0, skipped = 0, errors = 0, ackOK = 0, timeouts = 0, aborted = 0, recoveries = 0, statsAt = 0;
+  uint32_t nextReport = millis() + 10000, recoveryMs = 0;
   auto startRecovery = [&](uint32_t at) {
     if (!recovering) recoveryStart = at;
     recovering = true;
@@ -152,6 +160,7 @@ static void run(void*) {
       if (recovering) {
         recovering = false;
         ++recoveries;
+        recoveryMs = r.at - recoveryStart;
         emitLine("RECOVERY_COMPLETE id=%u session=%lu seq=%lu recovery_ms=%lu recovery_count=%lu",
                  cfg::Node, (unsigned long)session, (unsigned long)a.seq,
                  (unsigned long)(r.at - recoveryStart), (unsigned long)recoveries);
@@ -205,6 +214,14 @@ static void run(void*) {
                (unsigned long)(seq + errors), (unsigned long)seq, (unsigned long)errors,
                (unsigned long)ackOK, (unsigned long)timeouts, (unsigned long)skipped, (unsigned long)recoveries,
                config.interval, (unsigned long)aborted);
+    }
+    // Snapshot only completed transactions. DATA and BEACON take priority.
+    if (joined && !pending && seq && (int32_t)(now - nextReport) >= 0 &&
+        (int32_t)(next - now) > 200 && (cfg::Node == 3 || (router && !expired))) {
+      nextReport = now + 10000;
+      Frame report = statsFrame(session, now, {seq, skipped, errors, ackOK, timeouts, recoveries, recoveryMs});
+      if (!radio::send(report, cfg::Node == 3 ? 0 : router))
+        emitLine("STATS_SEND_ERROR id=%u session=%lu", cfg::Node, (unsigned long)session);
     }
     if (!pending && (int32_t)(now - next) >= 0) {
       sampleNow();

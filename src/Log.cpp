@@ -2,7 +2,7 @@
 #include <atomic>
 #include "Log.h"
 struct Line {
-  char text[768];
+  char text[1152];
 };
 static QueueHandle_t lines;
 static std::atomic<unsigned> omitted{0};

@@ -57,10 +57,15 @@ def capture(name, port, log, stop):
 def summarize(folder):
     received = {}
     snapshots = {}
+    gateway_snapshots = {}
     missing = []
     for name in PORTS:
         rows = 0
-        with (folder / f"{name}.log").open(encoding="utf-8") as stream:
+        path = folder / f"{name}.log"
+        if not path.exists():
+            missing.append(name)
+            continue
+        with path.open(encoding="utf-8") as stream:
             for line in stream:
                 _, sep, payload = line.partition(" RX ")
                 if not sep:
@@ -72,7 +77,13 @@ def summarize(folder):
                         if msg.get("type") == "sample":
                             key = (msg["id"], msg["session"])
                             received.setdefault(key, set()).add(msg["seq"])
-                    except (ValueError, KeyError, AttributeError):
+                        elif msg.get("type") == "statistics":
+                            key = (int(msg["id"]), int(msg["session"]))
+                            counters = tuple(int(msg[k]) for k in
+                                             ("queued", "sample_total", "ack_ok", "ack_timeout", "send_error",
+                                              "skipped_samples", "ack_abort"))
+                            gateway_snapshots.setdefault(key, [counters, counters])[1] = counters
+                    except (ValueError, KeyError, TypeError, AttributeError):
                         continue
                 elif payload.startswith("STATS "):
                     try:
@@ -88,6 +99,9 @@ def summarize(folder):
                     snapshots.setdefault(key, [counters, counters])[1] = counters
         if not rows:
             missing.append(name)
+    for key, pair in gateway_snapshots.items():
+        if key not in snapshots or snapshots[key][0] == snapshots[key][1]:
+            snapshots[key] = pair
     if missing:
         print("KHONG CO DU LIEU:", ", ".join(missing))
 

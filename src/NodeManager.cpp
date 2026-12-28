@@ -38,6 +38,8 @@ Result NodeState::accept(const Frame& f, uint32_t now) {
     ++latePackets;
     return Result::Fresh;
   }
+  lastSample = f;
+  lastDataAt = now;
   newRtt = f.previousSeq > lastRttSeq && f.previousSeq < f.seq &&
            f.previousRtt <= cfg::AckLimit;
   if (newRtt) lastRttSeq = f.previousSeq;
