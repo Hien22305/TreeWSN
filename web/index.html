@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TreeWSN · Giám sát mạng</title><link rel="stylesheet" href="styles.css">
+<!-- Classic deferred scripts support opening index.html directly without a server. -->
+<script defer src="js/protocol.js"></script><script defer src="js/store.js"></script>
+<script defer src="js/storage.js"></script><script defer src="js/measurements.js"></script>
+<script defer src="js/serial.js"></script><script defer src="js/charts.js"></script>
+<script defer src="js/topology.js"></script><script defer src="js/simulation.js"></script>
+<script defer src="js/example-data.js"></script><script defer src="js/app.js"></script></head>
+<body>
+<header><a class="brand" href="#overview"><span class="brand-icon">T</span><b>TreeWSN</b><span class="muted">Network monitor</span></a><span id="connection" class="badge">Chưa kết nối</span></header>
+<main>
+<div class="heading"><div><p class="eyebrow">GIÁM SÁT MẠNG CẢM BIẾN</p><h1>Tổng quan hệ thống</h1></div>
+<div class="actions"><button id="example">Dữ liệu mẫu</button><button id="import">Mở log</button><input id="file" type="file" accept=".log,.txt,.jsonl,.json" hidden>
+<button id="simulate">Mô phỏng</button><button id="export">Xuất dữ liệu</button><button id="connect" class="primary">Kết nối COM</button></div></div>
+<nav aria-label="Các trang"><a href="#overview">Tổng quan</a><a href="#node">Chi tiết node</a><a href="#measure">Đo kiểm</a><a href="#events">Nhật ký</a></nav>
+<div id="notice" role="status"></div><div id="saveStatus" class="save-status"></div>
+<section class="sourcebar"><span id="sourceLabel">Chưa có dữ liệu</span><label>Lịch sử đã lưu <select id="archives"><option value="">Chọn lần ghi…</option></select></label></section>
+<section id="simulationPanel" hidden><div class="bar"><b>Mô phỏng · Không phải kết quả RF</b><div class="actions"><label>Số node <select id="simulationCount"><option>3</option><option>8</option><option>16</option><option selected>32</option><option>64</option><option>128</option></select></label><label>Topology <select id="simulationTopology"><option value="TREE">Cây</option><option value="STAR">Sao</option><option value="MESH">Mesh · tuyến quan sát</option></select></label><select id="scenario" aria-label="Kịch bản mô phỏng"><option value="normal">Hoạt động bình thường</option><option value="relay">Mất liên lạc relay</option><option value="gateway">Gateway mất phản hồi</option><option value="sensor">Node đầu lỗi CRC cảm biến</option></select></div></div></section>
+<!-- Overview contains the fleet, not the history of the selected source. -->
+<div id="view-overview" data-view>
+<div id="summary" class="summary"></div>
+<div class="workspace">
+<aside class="panel"><div class="bar"><h2>Thiết bị</h2><small id="nodeCount">Chưa có node</small></div>
+<input id="search" type="search" placeholder="Tìm node hoặc tên phòng…" aria-label="Tìm thiết bị">
+<select id="filter" aria-label="Lọc trạng thái"><option value="">Tất cả trạng thái</option><option>ONLINE</option><option>OFFLINE</option><option>RECOVERING</option><option>NEVER_SEEN</option></select>
+<div id="directory"></div></aside>
+<section class="network panel"><div class="bar"><h2>Sơ đồ mạng <span id="networkMode">TREE</span></h2><span id="networkInfo"></span></div>
+<div class="actions network-tools"><label>Bố cục <select id="networkLayout"><option value="tree">Cây gọn</option><option value="horizontal">Tầng ngang</option><option value="radial">Vòng tròn</option></select></label><button id="arrangeTree">Sắp xếp lại</button><button id="zoomOut" aria-label="Thu nhỏ">−</button><button id="zoomIn" aria-label="Phóng to">+</button><button id="fitNetwork">Vừa khung</button></div>
+<svg id="topology" viewBox="0 0 900 390" aria-label="Các node và tuyến được gateway báo"></svg>
+<p id="topologyNote"></p>
+<div class="legend"><span class="dot green">ONLINE</span><span class="dot amber">RECOVERING</span><span class="dot gray">OFFLINE / Chưa rõ</span><span class="dot red">Vừa nhận mẫu</span></div>
+<p>Đường đi tầng ứng dụng · Kéo vòng tròn để sắp xếp, bấm để chọn node. Mở trang Chi tiết node để xem dữ liệu.</p></section>
+</div>
+<section class="panel"><div class="bar"><h2>Tình trạng các nguồn</h2><small>Trạng thái do gateway xác định</small></div><div class="scroll"><table><thead><tr><th>Node</th><th>Trạng thái</th><th>°C</th><th>% RH</th><th>Tuyến</th><th>LQI cuối</th><th>PDR cửa sổ</th><th>Cảm biến</th></tr></thead><tbody id="fleetRows"></tbody></table></div></section>
+</div>
+<!-- Details always name the source and boot session explicitly. -->
+<div id="view-node" data-view hidden>
+<div class="bar section-heading"><h2 id="nodeTitle">Chi tiết node</h2><div class="actions"><label>Node <select id="node"></select></label><label>Session <select id="session"></select></label></div></div>
+<div id="nodeSummary" class="summary"></div><p id="nodeInfo"></p>
+<div class="charts"><section class="panel"><h2>Nhiệt độ · °C</h2><div id="chartTemp" class="chart"></div></section><section class="panel"><h2>Độ ẩm · % RH</h2><div id="chartHumidity" class="chart"></div></section><section class="panel"><h2>LQI hai chặng</h2><div id="chartLqi" class="chart"></div></section><section class="panel"><h2>RTT · ms</h2><div id="chartRtt" class="chart"></div></section></div>
+<section class="panel"><div class="bar"><h2 id="samplesTitle">Nhật ký mẫu</h2><small id="sampleCount"></small></div><div class="scroll"><table><thead><tr><th>Seq</th><th>Giờ PC</th><th>GW ms</th><th>°C</th><th>% RH</th><th>LQI đầu / cuối</th><th>Relay</th><th>RTT seq</th><th>RTT ms</th><th>Latest / Online</th></tr></thead><tbody id="sampleRows"></tbody></table></div><details><summary>JSON trạng thái mới nhất</summary><pre id="nodeRaw"></pre></details></section>
+<section class="panel"><h2>Cấu hình hiển thị và ngưỡng nhiệt độ</h2><form id="preferences" class="actions"><label>Tên phòng <input id="room" maxlength="60"></label><label>Ngưỡng thấp °C <input id="low" type="number" step="0.1" required></label><label>Ngưỡng cao °C <input id="high" type="number" step="0.1" required></label><button>Lưu trên máy tính</button></form><p id="alarmState"></p><p>Ngưỡng chỉ dùng cảnh báo trên web. RSSI là quan sát bảng láng giềng, không phải số đo tức thời của từng gói.</p></section>
+</div>
+<div id="view-measure" data-view hidden>
+<section class="panel"><h2>Độ tin cậy theo hai mốc statistics</h2><p id="measureSource"></p><div class="actions"><label>Mốc A <select id="statsA"></select></label><label>Mốc B <select id="statsB"></select></label><button id="calculate" class="primary">Tính khoảng đo</button></div><div id="measureResult" class="result"></div><p>PDR cửa sổ do gateway báo khác với PDR truyền của khoảng đo. Gói lỗi cảm biến vẫn được tính là DATA nhận hợp lệ.</p></section>
+<section class="panel"><h2>Ghi chú lần thử T1–T8</h2><form id="experiment"><div class="formgrid"><label>Bài thử <select id="test"><option>T1</option><option>T2</option><option>T3</option><option>T4</option><option>T5</option><option>T6</option><option>T7</option><option>T8</option></select></label><label>Vị trí, khoảng cách, vật cản và điều kiện RF <input id="conditions" required maxlength="500"></label></div><label>Ghi chú phương pháp <textarea id="method" rows="2" maxlength="2000"></textarea></label><button>Lưu ghi chú và kết quả đang chọn</button></form><button id="markFault">Đánh dấu thao tác ngắt/khôi phục phần cứng</button><p id="experimentSaved"></p></section>
+<div class="charts"><section class="panel"><h2>T1 · Đối chiếu tham chiếu</h2><form id="reference"><label>Nhiệt độ tham chiếu °C <input id="referenceTemp" type="number" step="0.01" required></label><label>Nhiệt độ đo °C <input id="measuredTemp" type="number" step="0.01" required></label><label>Thiết bị và điều kiện <input id="referenceNotes" required maxlength="300"></label><button>Lưu cặp đo</button></form><p id="referenceResult"></p></section>
+<section class="panel"><h2>T7 · Năng lượng nhập thủ công</h2><form id="energy"><label>Chu kỳ ms <input id="energyPeriod" type="number" min="1" required></label><label>Trạng thái, mA, ms (mỗi dòng một trạng thái)<textarea id="energyStates" rows="3" placeholder="active,50,100&#10;idle,20,1900" required></textarea></label><label>Dung lượng pin mAh <input id="battery" type="number" min="0.01" step="any" required></label><label>Phương pháp đo/ước lượng <input id="energyMethod" required maxlength="300"></label><button>Tính và lưu</button></form><p id="energyResult"></p></section></div>
+</div>
+<div id="view-events" data-view hidden><section class="panel"><h2>Sự kiện, phục hồi và cấu hình</h2><p>RECOVERY_COMPLETE ở gateway và recovery_ms tại nguồn có định nghĩa khác nhau. Cấu hình chỉ được quan sát thụ động.</p><div class="scroll tall"><table><thead><tr><th>Giờ PC</th><th>Loại</th><th>Node</th><th>Sự kiện / trạng thái</th><th>Recovery ms</th></tr></thead><tbody id="eventRows"></tbody></table></div><details><summary>Dòng gần nhất và chẩn đoán bộ đọc</summary><pre id="diagnostics"></pre></details></section></div>
+<footer>TreeWSN 2.2 · Chỉ đọc USB Serial 115200 / 8N1 · Đóng Serial Monitor trước khi mở COM · Xuất dữ liệu trước khi đổi máy hoặc trình duyệt.</footer>
+</main></body></html>
