@@ -3,11 +3,11 @@
 #include <cstring>
 #include <cstddef>
 namespace wsn {
-// Wire v2. Little endian, fixed-width integers. No pointer or float on air.
+// Wire v3. Little endian, fixed-width integers. No pointer or float on air.
 enum Kind : uint8_t { DATA = 1, ACK = 2, BEACON = 3, STATS = 4, PROBE = 5, PROBE_REPLY = 6 };
 struct __attribute__((packed)) Frame {
   uint16_t magic = 0x534e;
-  uint8_t version = 2, kind = DATA, src = cfg::Node, dst = cfg::Gateway;
+  uint8_t version = 3, kind = DATA, src = cfg::Node, dst = cfg::Gateway;
   uint8_t relay = 0xff, hops = 1;
   uint32_t session = 0, seq = 0, sampleMs = 0;
   int16_t temp100 = 0;
@@ -18,13 +18,15 @@ struct __attribute__((packed)) Frame {
   uint32_t clockMs = 0, revision = 0;
   uint16_t interval = 2000;
   uint8_t tree = 1, led = 1, firstLqi = 0;
+  // DATA: estimated gateway time at acquisition. ACK: gateway receive time.
+  uint32_t networkMs = UINT32_MAX;
 };
-static_assert(sizeof(Frame) == 44);
+static_assert(sizeof(Frame) == 48);
 // STATS shares the 16-byte header. seq is source uptime at snapshot, not a DATA sequence.
 struct Counters {
   uint32_t queued, skipped, errors, ackOK, timeouts, recoveries, recoveryMs;
 };
-static_assert(offsetof(Frame, sampleMs) == 16 && sizeof(Counters) == sizeof(Frame) - 16);
+static_assert(offsetof(Frame, sampleMs) == 16 && sizeof(Counters) == offsetof(Frame, networkMs) - 16);
 inline Counters counters(const Frame& f) {
   Counters c;
   memcpy(&c, reinterpret_cast<const uint8_t*>(&f) + 16, sizeof c);
@@ -49,7 +51,7 @@ struct Rx {
   int lqi;
 };
 inline bool valid(const Frame& f) {
-  if (f.magic != 0x534e || f.version != 2 || !f.session || !f.seq ||
+  if (f.magic != 0x534e || f.version != 3 || !f.session || !f.seq ||
       (f.relay == 3 ? f.hops != 2 : (f.relay != 255 || f.hops != 1)))
     return false;
   if (f.kind == PROBE || f.kind == PROBE_REPLY) {

@@ -104,7 +104,7 @@ static bool incoming(esp_zb_apsde_data_ind_t in) {
   }
   const auto& f = rx.frame;
   if (!wsn::valid(f)) {
-    reject(f.magic != 0x534e ? "MAGIC" : f.version != 2 ? "VERSION" :
+    reject(f.magic != 0x534e ? "MAGIC" : f.version != 3 ? "VERSION" :
            !f.session ? "SESSION" : !f.seq ? "SEQ" : f.src != 3 ? "SOURCE" :
            f.error > 3 ? "ERROR" : "FRAME");
     return true;
@@ -125,7 +125,7 @@ bool begin() {
   if (!inbox || !Zigbee.addEndpoint(&endpoint)) return false;
   Zigbee.setPrimaryChannelMask(1UL << cfg::Channel);
   if (!Zigbee.begin(cfg::Node == 0 ? ZIGBEE_COORDINATOR : ZIGBEE_ROUTER, false)) return false;
-  if (debug()) emitLine(R"({"type":"firmware","version":"2.3","id":%u,"tree_strict":%s,"aps_ack":%s})",
+  if (debug()) emitLine(R"({"type":"firmware","version":"2.4","id":%u,"tree_strict":%s,"aps_ack":%s})",
            cfg::Node, cfg::TREE_STRICT ? "true" : "false", cfg::ApsAck ? "true" : "false");
 #if DEVICE_ID == 0
   esp_zb_lock_acquire(portMAX_DELAY);

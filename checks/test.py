@@ -22,9 +22,10 @@ unsigned millis(){return tick;}
 void enableLED(bool){} void show(Light){}
 unsigned esp_random(){return 11;}
 struct {void restart(){abort();}} ESP;
-bool sampleReady=false;
-void sampleNow(){sampleReady=true;}
-bool nextSample(Frame& f){f.sampleMs=tick;bool ok=sampleReady;sampleReady=false;return ok;}
+bool sampleReady=false;unsigned requestedAt=0;
+void sampleNow(){assert(!sampleReady);sampleReady=true;requestedAt=tick;}
+bool nextSample(Frame& f){if(!sampleReady || tick-requestedAt<25)return false;
+ f.sampleMs=requestedAt;sampleReady=false;return true;}
 void delay(int ms){tick+=ms;if(tick>=46000)throw 1;}
 bool radio::joined(){return tick<23000 || tick>=26000;}
 uint16_t radio::pan(){return 1;}
@@ -58,6 +59,13 @@ bool radio::send(Frame f,uint16_t addr){
      auto c=counters(f);assert(c.queued==c.ackOK+c.timeouts);
      puts("STATS_FRAME");return true;
    }
+   if(f.kind==DATA){
+     assert(tick-f.sampleMs==50+200*(cfg::Node-1));
+     if(f.networkMs!=UINT32_MAX){
+       assert(f.networkMs%f.interval==0);
+       puts("SYNC_SLOT_OK");
+     }
+   }
    lastTx=tick;
  }
  sent=f;target=addr;
@@ -86,7 +94,7 @@ bool radio::receive(Rx& r){
            (cfg::Node!=3 && tick>=27000 && tick<43020))return false;
    r={p,tick,target,80};return true;
  }
- Frame a=reply(sent);if(cfg::Node!=3){a.relay=3;a.hops=2;}a.clockMs=tick;
+ Frame a=reply(sent);if(cfg::Node!=3){a.relay=3;a.hops=2;}a.networkMs=a.clockMs=tick;
  if(age==5)a.session++;
  else if(age==10)a.seq++;
  else if(age==15){r={a,tick,999,80};return true;}
@@ -110,7 +118,7 @@ bool fullInbox=false;
 struct esp_zb_apsde_data_ind_t {
  uint8_t status=0,dst_endpoint=10,src_endpoint=10,dst_addr_mode=2;
  uint16_t profile_id=260,cluster_id=cfg::Cluster,dst_short_addr=0xffff,src_short_addr=301;
- uint8_t* asdu=nullptr;uint32_t asdu_length=44;int lqi=90;
+ uint8_t* asdu=nullptr;uint32_t asdu_length=48;int lqi=90;
 };
 struct esp_zb_apsde_data_confirm_t : esp_zb_apsde_data_ind_t {
  struct {uint16_t addr_short=0xffff;} dst_addr;
@@ -136,12 +144,12 @@ void checkCallbacks(){
  assert(event.dst==65535 && event.mode==2 && event.cluster==cfg::Cluster && event.lqi==90);
  in.dst_endpoint=255;assert(!incoming(in) && !strcmp(event.reason,"DST_EP"));
  assert(previous.raw && previous.dstEp==255);
- in.dst_endpoint=10;in.asdu_length=43;incoming(in);assert(!strcmp(event.reason,"LENGTH"));
- assert(previous.raw && previous.length==43 && !previous.session);
+ in.dst_endpoint=10;in.asdu_length=44;incoming(in);assert(!strcmp(event.reason,"LENGTH"));
+ assert(previous.raw && previous.length==44 && !previous.session);
  in.cluster_id=123;in.profile_id=42;
  assert(!incoming(in) && event.raw && event.cluster==123 && event.profile==42);
  in.cluster_id=cfg::Cluster;in.profile_id=260;
- in.asdu_length=44;f.seq=0;incoming(in);assert(!strcmp(event.reason,"SEQ"));
+ in.asdu_length=48;f.seq=0;incoming(in);assert(!strcmp(event.reason,"SEQ"));
  f.seq=7;fullInbox=true;incoming(in);assert(lost==1 && !strcmp(event.reason,"QUEUE_FULL"));
  in.dst_addr.addr_short=301;f.kind=DATA;
  confirmed(in);assert(!strcmp(event.confirmation,"DATA_CONFIRM") && event.source==3);
@@ -231,7 +239,7 @@ void example(){
  for(unsigned round=1;round<=10;++round){
    for(unsigned id=1;id<=3;++id){
      tick=2000*round+200*(id-1);
-     Frame f;f.src=id;f.session=9000+id;f.seq=round;f.sampleMs=tick-40;
+     Frame f;f.src=id;f.session=9000+id;f.seq=round;f.sampleMs=tick-40;f.networkMs=2000*round;
      f.temp100=2350+10*id+round;f.rh100=5000+id;
      if(id!=3){f.relay=3;f.hops=2;f.firstLqi=90;f.clockMs=firstLink(200+id,-68);}
      if(round>1){f.previousSeq=round-1;f.previousRtt=id==3?20:40;}
@@ -298,8 +306,12 @@ with tempfile.TemporaryDirectory() as d:
     cut=lines.index("BEGIN_EXAMPLE")
     example_lines=lines[cut+1:]
     lines=lines[:cut]
+    assert "SYNC_SLOT_OK" in lines
     assert "STATS_FRAME" in lines
     demo=[json.loads(line) for line in example_lines]
+    for x in demo:
+        if x['type']=='sample':
+            assert x['cycle_id']==x['seq'] and x['phase_ms']==0 and x['sync_status']=='ESTIMATED'
     assert {x['type'] for x in demo}=={'network','node_status','statistics','config','event','sample'}
     assert [x['status'] for x in demo if x['type']=='config']==['PENDING','APPLIED']
     path=root/'gateway_example.jsonl'

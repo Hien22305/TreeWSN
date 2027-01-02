@@ -115,6 +115,15 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
   <header class="app-header"><div class="brand"><span class="brand-mark">T</span><b>TreeWSN<span>Temperature &amp; Humidity Monitoring</span></b></div><div class="header-tools"><span id="connection" class="connection">Chưa kết nối</span></div></header>
   <main>
     <div class="toolbar"><div><h1>Giám sát nhiệt độ &amp; độ ẩm</h1><p id="networkInfo">Chờ gateway</p></div><div class="actions"><button id="simulate">Mô phỏng</button><button id="exportJson">Xuất JSON</button><button id="exportCsv">Xuất CSV</button><button id="connect" class="primary">Kết nối COM</button></div></div>
+    <details style="margin-bottom:10px">
+      <summary id="limitLabel" style="cursor:pointer">Ngưỡng nhiệt độ · Chưa bật</summary>
+      <form id="limitForm" class="actions" style="margin-top:8px;flex-wrap:wrap">
+        <label>Thấp (°C) <input id="lowTemp" type="number" step="any" required></label>
+        <label>Cao (°C) <input id="highTemp" type="number" step="any" required></label>
+        <button type="submit">Áp dụng cho mọi node</button><button type="button" id="clearLimits">Tắt cảnh báo</button>
+        <small id="limitInfo" role="status"></small>
+      </form>
+    </details>
     <div id="notice" role="status" hidden></div>
     <section id="simulationPanel" class="simulation-panel" hidden><b>MÔ PHỎNG</b><div class="actions"><label>Số node <select id="simulationCount"><option>3</option><option selected>8</option><option>16</option><option>32</option><option>64</option><option>128</option></select></label><label>Mạng <select id="simulationTopology"><option value="TREE">Cây</option><option value="STAR">Sao</option><option value="MESH">Mesh</option></select></label><label>Kịch bản <select id="scenario"><option value="normal">Bình thường</option><option value="relay">Mất relay</option><option value="gateway">Gateway ngừng phản hồi</option><option value="sensor">Lỗi cảm biến</option></select></label></div></section>
     <div class="system-strip"><span><i id="gatewayDot" class="status-dot"></i>Gateway <b id="gatewayState">Chưa kết nối</b></span><span>Node online <b id="onlineCount">0 / 0</b></span><span>Chế độ mạng <b id="networkMode">—</b></span><span class="record-count" id="sourceLabel">0 mẫu DATA</span></div>
@@ -268,13 +277,14 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
   function alarm(s,n,m,entry,limits){
     if(!sensorOK(m)){n.current=null;return}
     // The protocol permits configurable thresholds; it specifies no default numbers.
-    const limit=limits?.[n.id];
+    const limit=limits?.[n.id]??limits?.all;
     if(!limit||!Number.isFinite(limit.low)||!Number.isFinite(limit.high)||limit.low>=limit.high)return;
     const next=m.temp_c>limit.high?"HIGH":m.temp_c<limit.low?"LOW":"NORMAL";
     const old=s.alarms.get(n.id);
     if(old?.state===next)return;
     s.alarms.set(n.id,{state:next,value:m.temp_c,at:entry.at});
-    s.events.push({at:entry.at,message:{type:"web_event",event:"WEB_TEMP_"+next,id:n.id,temp_c:m.temp_c,threshold_low:limit.low,threshold_high:limit.high},index:entry.index});
+    if(!old&&next==="NORMAL")return;
+    s.events.push({at:entry.at,receivedAt:entry.receivedAt,message:{type:"web_event",event:"WEB_TEMP_"+next,id:n.id,session:m.session,seq:m.seq,gw_ms:m.gw_ms,temp_c:m.temp_c,threshold_low:limit.low,threshold_high:limit.high},index:entry.index});
   }
   function ingest(s,parsed,options={}){
     const at=Number.isFinite(options.at)?options.at:Date.now();
@@ -504,7 +514,7 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
   function smoothPath(points){
     if(!points.length)return "";
     let path="M"+points[0].x+" "+points[0].y;
-    if(points.length<2)return path;
+    if(points.length<2)return path+"h0.01";
     const slopes=points.slice(1).map((p,i)=>(p.y-points[i].y)/(p.x-points[i].x));
     const tangent=points.map((p,i)=>i===0?slopes[0]:i===points.length-1?slopes.at(-1):(slopes[i-1]*slopes[i]<=0?0:2/(1/slopes[i-1]+1/slopes[i])));
     // Clamp tangents to prevent interpolation overshoot between raw readings.
@@ -520,7 +530,7 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     return path;
   }
   function connected(a,b){
-    return a&&a.connectionEpoch===b.connectionEpoch&&a.gatewayEpoch===b.gatewayEpoch&&a.message.session===b.message.session&&a.segment===b.segment&&b.at>a.at&&b.at-a.at<=Math.max(8000,3*(b.message.interval_ms||2000));
+    return a&&(!(a.message.sync_status==="ESTIMATED"&&b.message.sync_status==="ESTIMATED"&&a.message.interval_ms===b.message.interval_ms)||b.message.cycle_id===a.message.cycle_id+1)&&a.connectionEpoch===b.connectionEpoch&&a.gatewayEpoch===b.gatewayEpoch&&a.message.session===b.message.session&&a.segment===b.segment&&b.at>a.at&&b.at-a.at<=Math.max(8000,3*(b.message.interval_ms||2000));
   }
   function segments(points,value,x,y){
     const out=[];let group=[],previous=null;
@@ -541,8 +551,18 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     const empty=!values.length;
     if(empty)values.push(...(options.emptyRange||[0,1]));
     const min=Math.min(...values),max=Math.max(...values),padding=Math.max((max-min)*.1,.1);
-    const lo=Math.max(options.minY??-Infinity,empty?min:min-padding),hi=empty?max:max+padding,end=Math.max(points.at(-1)?.at??Date.now(),options.now??-Infinity);
-    const start=points.length?points[0].at-10000:end-60000;
+    let lo=Math.max(options.minY??-Infinity,empty?min:min-padding),hi=empty?max:max+padding;
+    const visible=datasets.filter(s=>!s.hidden).map(s=>s.name).join("/");
+    if(options.now&&!empty){
+      const range=host.liveRange;
+      if(range?.visible===visible){
+        lo=min>=range.lo?range.lo:lo;
+        hi=max<=range.hi?range.hi:hi;
+      }
+      host.liveRange={visible,lo,hi};
+    }else delete host.liveRange;
+    const end=Math.max(points.at(-1)?.at??Date.now(),options.now??-Infinity);
+    const start=options.now||!points.length?end-60000:points[0].at-10000;
     let displayEnd=end;
     // Match SVG coordinates to the actual panel: no centered letterboxing or wasted left gutter.
     const svg=el("svg",{role:"img","aria-label":(options.yLabel||"")+" · "+series.map(s=>s.name).join(", ")});
@@ -551,7 +571,7 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     const box=(previous||svg).getBoundingClientRect(),width=Math.max(300,box.width),height=Math.max(200,box.height||220);
     const left=62,right=width-16,top=24,bottom=height-66,spanX=right-left,spanY=bottom-top;
     svg.setAttribute("viewBox","0 0 "+width+" "+height);
-    const x=at=>left+spanX*(at-start)/(displayEnd-start||1),y=v=>bottom-spanY*(v-lo)/(hi-lo);
+    const x=at=>right+spanX*(at-displayEnd)/(end-start||1),y=v=>bottom-spanY*(v-lo)/(hi-lo);
     // Black left/bottom axes only. Top/right edges stay open.
     for(let i=0;i<=4;i++){
       const py=top+i*spanY/4;
@@ -574,7 +594,8 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     svg.append(el("text",{x:left,y:16,fill:"#111","font-size":14,"font-weight":600,class:"chart-axis-title"},options.yLabel||"Giá trị"),
       el("text",{x:(left+right)/2,y:height-10,"text-anchor":"middle",fill:"#111","font-size":14,"font-weight":600,class:"chart-axis-title"},"Thời gian (giờ:phút:giây)"));
     const legend=document.createElement("div");legend.className="chart-legend";
-    const curves=el("g",{});svg.append(curves);
+    const curves=el("g",{}),viewport=el("svg",{x:left,y:top,width:spanX,height:spanY,viewBox:[left,top,spanX,spanY].join(" "),overflow:"hidden"});
+    viewport.append(curves);svg.append(viewport);
     for(const s of datasets){
       const valid=s.points.map(s.value).filter(Number.isFinite),average=valid.length?valid.reduce((a,b)=>a+b,0)/valid.length:null;
       const groups=s.hidden?[]:segments(s.points,s.value,x,y);
@@ -598,14 +619,15 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     const hover=el("g",{"pointer-events":"none"}),hint=document.createElement("small");
     function hoverAt(ratio){
       if(!points.length)return;
-      const target=start+ratio*(displayEnd-start),nearest=points.reduce((a,b)=>Math.abs(b.at-target)<Math.abs(a.at-target)?b:a);
+      const target=displayEnd-(1-ratio)*(end-start),nearest=points.reduce((a,b)=>Math.abs(b.at-target)<Math.abs(a.at-target)?b:a);
       hover.replaceChildren(el("path",{d:"M"+x(nearest.at)+" "+top+"V"+bottom,stroke:"#899bad","stroke-dasharray":"3 4"}));
       hint.textContent=new Date(nearest.at).toLocaleTimeString()+(options.sequenceKey?" · RTT seq "+nearest.message[options.sequenceKey]:" · DATA seq "+nearest.message.seq)+" · "+
         datasets.filter(s=>!s.hidden).map(s=>{
           const valid=s.points.filter(p=>Number.isFinite(s.value(p)));
           const p=valid.length?valid.reduce((a,b)=>Math.abs(b.at-target)<Math.abs(a.at-target)?b:a):null;
-          const fresh=p&&Math.abs(p.at-target)<=Math.max(8000,3*(p.message.interval_ms||2000));
-          return s.name+" "+(fresh?s.value(p).toFixed(2)+" "+(options.valueUnit||"")+" · seq "+p.message[options.sequenceKey||"seq"]+" ("+new Date(p.at).toLocaleTimeString()+")":"—");
+          const fresh=p&&(nearest.message.sync_status==="ESTIMATED"&&!options.sequenceKey?
+            p.at===nearest.at:Math.abs(p.at-target)<=Math.max(8000,3*(p.message.interval_ms||2000)));
+          return s.name+" "+(fresh?s.value(p).toFixed(2)+" "+(options.valueUnit||"")+" · seq "+p.message[options.sequenceKey||"seq"]+" ("+new Date(p.at).toLocaleTimeString()+")"+(!options.sequenceKey&&p.message.sync_status?" ? "+p.message.sync_status+(p.message.phase_ms!=null?" ? ? "+p.message.phase_ms+" ms":""):""):"—");
         }).join(" · ");
     }
     const resetHint=()=>{hint.textContent=!points.length?"Chờ dữ liệu từ gateway hoặc mô phỏng":options.average===false?(options.hint||"Tích chọn node để ẩn/hiện trên đồ thị này · 500 mẫu gần nhất/node"):"Nét liền: số đo · Nét đứt: trung bình"};
@@ -622,13 +644,13 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
       function advance(){
         if(!svg.isConnected||host.closest("[hidden]"))return;
         const now=Date.now(),tick=now-lastTick>=1000;
-        if((tick||!reduced)&&now>displayEnd&&host.dataset.cursorRatio===undefined){
+        if((tick||!reduced)&&now>displayEnd){
           displayEnd=now;
-          const scale=(end-start)/(now-start);
-          curves.setAttribute("transform","matrix("+scale+" 0 0 1 "+left*(1-scale)+" 0)");
+          curves.setAttribute("transform","translate("+((end-now)*spanX/60000)+" 0)");
+          if(host.dataset.cursorRatio!==undefined&&tick)hoverAt(Number(host.dataset.cursorRatio));
           if(tick){
             lastTick=now;
-            ticks.forEach((label,i)=>label.textContent=clock(start+(now-start)*i/divisions));
+            ticks.forEach((label,i)=>label.textContent=clock(now-60000+60000*i/divisions));
           }
         }
         host.animationFrame=requestAnimationFrame(advance);
@@ -1033,7 +1055,27 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
   function running(){return mode==="live"||mode==="simulation"}
   function available(){return running()&&(mode==="simulation"||connection==="connected")&&capture.lastNetworkAt!==null&&Date.now()-capture.lastNetworkAt<=10000}
   function schedule(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;render()})}
-  function ingest(line,at){T.store.ingestLine(capture,line,{at});dirty=true;schedule()}
+  function showLimits(){
+    const range=preferences.limits?.all;
+    $("lowTemp").value=range?.low??"";
+    $("highTemp").value=range?.high??"";
+    put("limitLabel","Ngưỡng nhiệt độ · "+(range?range.low+" đến "+range.high+" °C":"Chưa bật"));
+  }
+  function setLimits(range){
+    preferences.limits=range?{all:range}:{};
+    capture.alarms.clear();
+    showLimits();
+    put("limitInfo",range?"Áp dụng từ mẫu hợp lệ tiếp theo":"Đã tắt");
+    void T.storage.setPreferences(preferences).catch(e=>notice("Không lưu được ngưỡng · "+e.message));
+  }
+  $("limitForm").onsubmit=e=>{
+    e.preventDefault();
+    const low=$("lowTemp").valueAsNumber,high=$("highTemp").valueAsNumber;
+    if(!(low<high)){put("limitInfo","Ngưỡng thấp phải nhỏ hơn ngưỡng cao");return}
+    setLimits({low,high});
+  };
+  $("clearLimits").onclick=()=>setLimits(null);
+  function ingest(line,at){T.store.ingestLine(capture,line,{at,limits:preferences.limits});dirty=true;schedule()}
   const histories=T.history.create({getCapture:()=>capture,onDirty:()=>{dirty=true},onRender:schedule});
   const webEvent=(event,detail,id=0,basis=null)=>{T.history.record(capture,{event,detail,id,...(basis?{basis}:{})});dirty=true};
   let watchdog={id:null,down:false};
@@ -1135,11 +1177,45 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
   }
   const cardCache=new Map(),grouped=new Map(),sessionRtt=new Map();
   let cachedCapture,sampleIndex=0,rttIndex=0,chartKey="",lastEpoch;
+  // Only chart copies use nominal gateway time. Raw arrivals stay in the capture.
+  const batches=new Map();
+  let anchor,chartCount=0;
+  function queueReading(p){
+    const m=p.message;
+    const delayed=m.is_latest===false&&m.online&&m.sync_status==="ESTIMATED";
+    if(m.sync_status!=="ESTIMATED"||!Number.isInteger(m.cycle_id)||(!p.liveEligible&&!delayed)){
+      appendPoint(grouped,p);chartCount++;return;
+    }
+    const epoch=[p.connectionEpoch,p.gatewayEpoch].join("/");
+    if(!anchor||anchor.epoch!==epoch||m.gw_ms<anchor.ms-2147483648)
+      anchor={epoch,ms:m.gw_ms,origin:p.at-m.gw_ms};
+    const slot=m.cycle_id*m.interval_ms,key=epoch+"/"+slot;
+    const point={...p,at:anchor.origin+slot,liveEligible:p.liveEligible||delayed};
+    if(delayed&&!batches.has(key)){
+      appendPoint(grouped,point);chartCount++;return;
+    }
+    if(!batches.has(key)){
+      batches.set(key,{deadline:p.at+800,rows:new Map()});
+      if(running())setTimeout(schedule,801);
+    }
+    batches.get(key).rows.set(m.id,point);
+  }
+  function flushReadings(){
+    for(const [key,b] of batches){
+      if(running()&&b.rows.size<3&&Date.now()<b.deadline)continue;
+      for(const p of b.rows.values()){
+        appendPoint(grouped,p);
+        chartCount++;
+      }
+      batches.delete(key);
+    }
+  }
   function appendPoint(map,p){
     const id=p.message.id;
     if(!map.has(id))map.set(id,[]);
     const rows=map.get(id);
     rows.push(p);
+    if(rows.length>1&&rows.at(-2).at>p.at)rows.sort((a,b)=>a.at-b.at);
     if(rows.length>500)rows.shift();
   }
   function render(){
@@ -1166,9 +1242,12 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     if(cachedCapture!==capture){
       cachedCapture=capture;sampleIndex=rttIndex=0;chartKey="";
       cardCache.clear();grouped.clear();sessionRtt.clear();
+      batches.clear();anchor=null;chartCount=0;
+      for(const id of ["fleetTemp","fleetHumidity","fleetRtt"])delete $(id).liveRange;
     }
     if(lastEpoch!==capture.gatewayEpoch){lastEpoch=capture.gatewayEpoch;sessionRtt.clear()}
-    while(sampleIndex<capture.samples.length)appendPoint(grouped,capture.samples[sampleIndex++]);
+    while(sampleIndex<capture.samples.length)queueReading(capture.samples[sampleIndex++]);
+    flushReadings();
     while(rttIndex<capture.rtt.length){
       const p=capture.rtt[rttIndex++];
       if(p.gatewayEpoch===capture.gatewayEpoch&&capture.nodes.get(p.message.id)?.session===p.message.session)appendPoint(sessionRtt,p);
@@ -1216,7 +1295,7 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
     if(!cards.length)cards.push(el("p",ids.length?"Không có node phù hợp":"Chưa có node. Kết nối COM hoặc bật mô phỏng.","empty"));
     if(directory.children.length!==cards.length||cards.some((c,i)=>directory.children[i]!==c))directory.replaceChildren(...cards);
     topology.render(capture,{connected:fresh,selected,now:Date.now(),history,late});
-    const key=JSON.stringify([sampleIndex,mode,rttIndex,lastEpoch,history,ids.map(id=>[id,capture.nodes.get(id).session]),
+    const key=JSON.stringify([chartCount,mode,lastEpoch,history,ids.map(id=>[id,capture.nodes.get(id).session]),
       Object.values(hiddenNodes).map(s=>[...s]),window.innerWidth,window.innerHeight,document.fullscreenElement?.id]);
     if(key===chartKey)return;
     chartKey=key;
@@ -1292,7 +1371,7 @@ main .history-grid[hidden],main [role=tabpanel][hidden]{display:none!important}
   setInterval(()=>{if(!document.hidden&&running())schedule()},500);
   setInterval(()=>void flush(),2000);
   window.addEventListener("pagehide",()=>void flush());
-  (async()=>{try{const saved=await T.storage.preferences();if(saved)preferences=saved;topology.setPositions(preferences.topologyVersion===2?preferences.positions:{});preferences.topologyVersion=2}catch(e){notice("Không mở được bộ lưu · "+e.message)}render()})();
+  (async()=>{try{const saved=await T.storage.preferences();if(saved)preferences=saved;showLimits();topology.setPositions(preferences.topologyVersion===2?preferences.positions:{});preferences.topologyVersion=2}catch(e){notice("Không mở được bộ lưu · "+e.message)}render()})();
   T.app={getCapture:()=>capture,render};
 })(globalThis.TW=globalThis.TW||{});
 

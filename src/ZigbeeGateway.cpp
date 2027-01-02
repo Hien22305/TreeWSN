@@ -169,6 +169,7 @@ static void process(const Rx& r) {
   a.tree = d.tree;
   a.led = d.led;
   a.revision = d.revision;
+  a.networkMs = r.at;
   a.clockMs = millis();
   bool ok = radio::send(a, r.address);
   char via[10] = "null", first[10] = "null";
@@ -211,6 +212,16 @@ static void process(const Rx& r) {
                f.src, (unsigned long)f.session, (unsigned long)f.seq, (unsigned long)r.at,
                (unsigned long)state.recoveryMs, (unsigned long)state.recoveryCount);
   }
+  char timing[180];
+  uint32_t cycle = (uint64_t(f.networkMs) + f.interval / 2) / f.interval;
+  int32_t phase = f.networkMs - cycle * f.interval;
+  bool estimated = f.networkMs != UINT32_MAX && r.at - f.networkMs <= 2UL * f.interval;
+  if (estimated)
+    snprintf(timing, sizeof timing, R"("cycle_id":%lu,"sample_gw_ms":%lu,"phase_ms":%ld,"sync_status":"%s")",
+             (unsigned long)cycle, (unsigned long)f.networkMs, (long)phase,
+             phase >= -50 && phase <= 50 ? "ESTIMATED" : "LATE");
+  else
+    strcpy(timing, R"("cycle_id":null,"sample_gw_ms":null,"phase_ms":null,"sync_status":"UNSYNCED")");
   char t[16] = "null", h[16] = "null", rtt[12] = "null";
   char link[256];
   linkFields(link, f, r.address, rssi, r.lqi);
@@ -220,10 +231,10 @@ static void process(const Rx& r) {
   }
   if (f.previousSeq && f.previousRtt != 0xffff) snprintf(rtt, sizeof rtt, "%u", f.previousRtt);
   emitLine(
-      R"({"type":"sample","v":2,"id":%u,"dst":0,"session":%lu,"seq":%lu,"sample_ms":%lu,"gw_ms":%lu,"temp_c":%s,"rh_pct":%s,"sensor_error":%u,"addr":%u,"lqi":%d,"relay":%s,"hops":%u,"lqi_source_router":%s,"mode":"%s","interval_ms":%u,"led":%u,"revision":%lu,"applied":%s,"ack_queued":%s,"rtt_seq":%lu,"rtt_ms":%s,"first_seq":%lu,"max_seq":%lu,"unique":%lu,"gaps":%lu,"duplicates":%lu,"pdr_window_pct":%.2f,)"
+      R"({"type":"sample","v":2,"id":%u,"dst":0,"session":%lu,"seq":%lu,"sample_ms":%lu,"gw_ms":%lu,%s,"quality":"%s","temp_c":%s,"rh_pct":%s,"sensor_error":%u,"addr":%u,"lqi":%d,"relay":%s,"hops":%u,"lqi_source_router":%s,"mode":"%s","interval_ms":%u,"led":%u,"revision":%lu,"applied":%s,"ack_queued":%s,"rtt_seq":%lu,"rtt_ms":%s,"first_seq":%lu,"max_seq":%lu,"unique":%lu,"gaps":%lu,"duplicates":%lu,"pdr_window_pct":%.2f,)"
       R"("is_latest":%s,"online":%s,"rtt_new":%s,"out_of_order":%lu,"late_packets":%lu,"role":"%s","sensor_status":"%s","route":"%s",%s})",
       f.src, (unsigned long)f.session, (unsigned long)f.seq, (unsigned long)f.sampleMs,
-      (unsigned long)r.at, t, h, f.error, r.address, r.lqi, via, f.hops, first, f.tree ? "TREE" : "STAR",
+      (unsigned long)r.at, timing, f.error ? "BAD" : estimated && phase >= -50 && phase <= 50 ? "GOOD" : "UNCERTAIN", t, h, f.error, r.address, r.lqi, via, f.hops, first, f.tree ? "TREE" : "STAR",
       f.interval, f.led, (unsigned long)f.revision,
       !cmd.expired && applied(f, d) ? "true" : "false",
       ok ? "true" : "false", (unsigned long)f.previousSeq, rtt, (unsigned long)state.first,
@@ -244,7 +255,7 @@ static void receiver(void*) {
 }
 static void networkStatus(uint32_t now, unsigned count, unsigned seen, unsigned recovering, bool open) {
   emitLine(
-      R"({"type":"network","firmware":"2.3","mode":"%s","id":0,"role":"GATEWAY","total_nodes":%u,"gw_ms":%lu,"channel":%u,"pan":%u,"online":%u,"never_seen":%u,"offline":%u,"recovering":%u,"join_open":%s,"debug":%s,"rx_drop":%lu,"log_drop":%u})",
+      R"({"type":"network","firmware":"2.4","mode":"%s","id":0,"role":"GATEWAY","total_nodes":%u,"gw_ms":%lu,"channel":%u,"pan":%u,"online":%u,"never_seen":%u,"offline":%u,"recovering":%u,"join_open":%s,"debug":%s,"rx_drop":%lu,"log_drop":%u})",
       cfg::TREE_STRICT ? "TREE_STRICT" : "TREE", cfg::MaxNodes, (unsigned long)now, radio::channel(), radio::pan(),
       count, cfg::MaxNodes - seen, seen - count, recovering, open ? "true" : "false",
       radio::debug() ? "true" : "false", (unsigned long)radio::drops(), logDrops());

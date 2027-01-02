@@ -79,7 +79,11 @@ static void run(void*) {
   // Keep link checks separate from DATA sequence numbers and ACK accounting.
   bool ready = !cfg::TREE_STRICT, probing = false;
   uint32_t probeSeq = 0, probeAt = 0, probeDue = 0;
+  bool synced = false, measuring = false, buffered = false;
+  uint32_t clockOffset = 0, sendAt = 0;
+  Frame sample;
   auto invalidate = [&]() {
+    synced = false;
     ready = !cfg::TREE_STRICT;
     probing = false;
     probeDue = millis();
@@ -204,10 +208,18 @@ static void run(void*) {
       config.revision = a.revision;
       enableLED(a.led);
       fails = 0;
-      // Align sampling to the coordinator clock. Filter small scheduling jitter.
-      int32_t offset = 200 * (cfg::Node - 1) - (int32_t)(a.clockMs % a.interval);
-      while (offset < ((int)a.interval / 2)) offset += a.interval;
-      next = r.at + offset;
+      // Estimate return delay after subtracting gateway processing. Reject noisy fixes.
+      uint32_t transit = config.previousRtt - (a.clockMs - a.networkMs);
+      if (transit <= 80) {
+        uint32_t gatewayNow = a.clockMs + transit / 2;
+        clockOffset = gatewayNow - r.at;
+        synced = true;
+        next = r.at + a.interval - gatewayNow % a.interval;
+        if (next - sample.sampleMs < a.interval / 2) next += a.interval;
+      } else {
+        synced = false;
+        next = sample.sampleMs + a.interval;
+      }
       emitLine("ACK id=%u session=%lu seq=%lu rtt_ms=%u via=%u rev=%lu", cfg::Node, (unsigned long)session, (unsigned long)a.seq,
                config.previousRtt, target ? 3 : 0, (unsigned long)config.revision);
     }
@@ -269,12 +281,20 @@ static void run(void*) {
       if (!radio::send(report, cfg::Node == 3 ? 0 : router))
         emitLine("STATS_SEND_ERROR id=%u session=%lu", cfg::Node, (unsigned long)session);
     }
-    if (!pending && (int32_t)(now - next) >= 0) {
+    // A probe reply can advance next while the SHT30 is still converting.
+    if (!pending && !measuring && !buffered && (int32_t)(now - next) >= 0) {
+      measuring = true;
       sampleNow();
       next = now + config.interval;
     }
-    Frame sample;
-    if (!pending && nextSample(sample)) {
+    if (measuring && nextSample(sample)) {
+      measuring = false;
+      buffered = true;
+      sendAt = sample.sampleMs + 50 + 200 * (cfg::Node - 1);
+    }
+    // Continue servicing relay traffic while waiting for our slot.
+    if (buffered && (int32_t)(now - sendAt) >= 0) {
+      buffered = false;
       ++samples;
       if (!joined) {
         ++skipped;
@@ -283,6 +303,7 @@ static void run(void*) {
       }
       tx = config;
       tx.sampleMs = sample.sampleMs;
+      tx.networkMs = synced ? sample.sampleMs + clockOffset : UINT32_MAX;
       tx.temp100 = sample.temp100;
       tx.rh100 = sample.rh100;
       tx.error = sample.error;

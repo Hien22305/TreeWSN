@@ -1,12 +1,12 @@
-# EE4552 · TreeWSN v2.3
+# EE4552 · TreeWSN v2.4
 
-Web chỉ cần cổng Gateway. Xem [giao thức Serial](GATEWAY_SERIAL_PROTOCOL.md) và [JSONL mô phỏng](gateway_example.jsonl). Nạp cả 4 board để có địa chỉ nguồn, RSSI và bộ đếm từ nguồn. Dùng DEBUG ON để xem chẩn đoán, DEBUG OFF để tắt.
+Xem [hướng dẫn thực nghiệm T1–T8](THUC_NGHIEM.md). Mở web/web1.html bằng Chrome hoặc Edge, chọn ngưỡng nhiệt độ và kết nối Gateway. Xem [giao thức Serial](GATEWAY_SERIAL_PROTOCOL.md) và [JSONL mô phỏng](gateway_example.jsonl). Nạp cả 4 board để có địa chỉ nguồn, RSSI và bộ đếm từ nguồn. Dùng DEBUG ON để xem chẩn đoán, DEBUG OFF để tắt.
 
 Một thư mục PlatformIO, bốn môi trường độc lập. Bản thử USB cho 4 ESP32-C6 N16. Gateway là Coordinator. Cả ba thiết bị đo là Zigbee Router luôn thức. Chỉ Node 3 chuyển tiếp dữ liệu ứng dụng. Đây là cây logic trên Zigbee, không ép quan hệ cha con ở lớp mạng. Chưa dùng để đánh giá pin của Sleepy End Device.
 
 ## Nạp trên Windows
 
-**Giữ mạng hiện tại.** Firmware không yêu cầu xóa zb_storage. Nạp cả bốn board. Giữ TREE_STRICT, kênh 20, radius 1, khung v2 44 byte. Node 1/2 tiếp tục đo khi thiếu tuyến nhưng không gửi thẳng. Lệnh STAR bị từ chối.
+**Giữ mạng hiện tại.** Firmware không yêu cầu xóa zb_storage. Nạp cả bốn board. Giữ TREE_STRICT, kênh 20, radius 1, khung RF v3 48 byte. Node 1/2 tiếp tục đo khi thiếu tuyến nhưng không gửi thẳng. Lệnh STAR bị từ chối.
 
 Giải nén, mở thư mục chứa platformio.ini trong VSCode. Giữ native_zigbee.py để loại cờ thư viện remote không phù hợp C6. Nối SHT30 cả ba board đo với 3V3, GND, SDA 23, SCL 22. LED WS2812 GPIO8. Dùng USB native, tránh cấp thêm nguồn ngoài. Ghi số cổng từng board bằng pio device list. Đóng monitor khi nạp. Nên build trước để tránh hết thời gian cho gia nhập.
 
@@ -21,9 +21,9 @@ pio device monitor -p COM10 -b 115200
 
 Đổi COM theo máy. Không chỉ nhấn Upload mặc định vì mặc định là gateway. V1 không tương thích v2.
 
-## Kiểm tra tuyến v2.3
+## Kiểm tra tuyến v2.4
 
-Nạp đồng bộ cả 4 board. Bản 2.2 chưa hỗ trợ PROBE và PROBE_REPLY (loại 5 và 6, mỗi gói 44 byte). Khi chưa có phản hồi, mỗi node thử lại sau 1 giây nếu có địa chỉ đích và tuyến chưa hết hạn. Sau 3 lần mất ACK DATA liên tiếp hoặc lỗi xếp gửi DATA, node kiểm tra lại chặng của mình. Node 3 tạm dừng beacon và chuyển tiếp DATA khi kiểm tra lại. Giữ APS ACK tắt như 2.2.
+Nạp đồng bộ cả 4 board. Không trộn với bản cũ dùng khung 44 byte. Khi chưa có phản hồi, mỗi node thử lại sau 1 giây nếu có địa chỉ đích và tuyến chưa hết hạn. Sau 3 lần mất ACK DATA liên tiếp hoặc lỗi xếp gửi DATA, node kiểm tra lại chặng của mình. Node 3 tạm dừng beacon và chuyển tiếp DATA khi kiểm tra lại. Giữ APS ACK tắt như 2.2.
 
 Đối chiếu LINK_PROBE, PROBE_BACK (ở Node 3), LINK_READY và ACK đầu tiên. LINK_READY chỉ xác nhận một chặng. Tính thời gian phục hồi từ khi cấp nguồn lại Node 3 đến ACK của từng node vì beacon có thể đến muộn hơn trước. So sánh cả skipped_samples và độ đầy đủ dữ liệu vì các mẫu bỏ qua khi chờ tuyến không tính vào PDR truyền.
 

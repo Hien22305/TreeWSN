@@ -1,4 +1,4 @@
-# TreeWSN 2.3 · Giao tiếp Gateway và web
+# TreeWSN 2.4 · Giao tiếp Gateway và web
 
 Web chỉ mở USB Serial của Gateway (mặc định COM10, 115200, 8N1). Đóng Serial Monitor và Ghi_log.bat trước khi mở cổng. Tự kết nối lại khi cổng mất, loại phần dòng chưa đủ ở ranh giới mất kết nối. Mỗi dòng JSON là một bản tin, kết thúc bằng LF hoặc CRLF. Bỏ qua dòng khởi động của ROM, dòng lỗi định dạng và loại bản tin chưa hỗ trợ. Không giả định một lần đọc USB tương ứng đúng một dòng.
 
@@ -19,7 +19,7 @@ File [gateway_example.jsonl](gateway_example.jsonl) là dữ liệu mô phỏng 
 |---|---|---|
 | network | Mỗi 5 giây | Phiên bản firmware, mode, channel, pan, join_open, tổng số node, số online, offline, never_seen, recovering, rx_drop, log_drop và debug |
 | node_status | Mỗi 5 giây, một dòng mỗi ID kể cả chưa thấy | Khởi tạo giao diện khi mới kết nối. Số đo hiện tại là null nếu không online hoặc lỗi. Không ghi thêm một mẫu lịch sử từ bản tin này |
-| sample | Mỗi DATA duy nhất trong cửa sổ nhận | Lưu lịch sử, kiểm tra ngưỡng và vẽ tuyến. Trường v=2 là phiên bản khung DATA |
+| sample | Mỗi DATA duy nhất trong cửa sổ nhận | Lưu lịch sử, kiểm tra ngưỡng và vẽ tuyến. Trường v=2 là phiên bản JSON, khung RF v3 dài 48 byte |
 | statistics | Nguồn gửi khoảng 10 giây/lần khi có tuyến, sau DATA đầu tiên và khi không chờ ACK | Bộ đếm tích lũy của nguồn cùng phiên. Nếu mất một bản tin, dùng bản sau để tính chênh lệch |
 | event | Khi đổi trạng thái hoặc phát hiện bất thường | Xem trường event. NODE_ONLINE, NODE_OFFLINE, RECOVERY_COMPLETE, OUT_OF_ORDER, duplicate, stale, DEBUG, INIT_ERROR |
 | config | Khi Gateway tiếp nhận lệnh SET hoặc kết quả thay đổi | Xem status, id, revision và giá trị. Lỗi sai cú pháp có thể thiếu id và revision |
@@ -52,3 +52,11 @@ Gửi ASCII kết thúc LF, ví dụ `SET 1 TREE 5000 1 3` để đặt Node 1 �
 - EXPIRED khi chờ quá 3 lần chu kỳ lớn nhất trong chu kỳ quan sát gần nhất, lệnh trước và lệnh mới, cộng 1500 ms. Gateway ngừng gửi yêu cầu hết hạn. Node có thể đã nhận lệnh trước khi mất liên lạc, nên kiểm tra node_status khi kết nối lại. Muốn thử lại dùng revision cao hơn.
 - REJECTED đi kèm code bad_command, tree_strict hoặc old_revision. Với old_revision, dùng last_revision để chọn số mới. STAR bị khóa.
 - `DEBUG ON` bật thêm log chẩn đoán APS, NETWORK và NEIGHBOR. `DEBUG OFF` trở lại sáu loại JSON. Phân biệt hoa thường. Khi mở cổng, dùng DEBUG OFF nếu phiên trước từng bật debug.
+
+## Thời gian và cảnh báo v2.4
+
+DATA thêm 4 byte cuối cho thời điểm bắt đầu đo quy về đồng hồ Gateway. ACK dùng 4 byte này cho thời điểm nhận, clockMs cho thời điểm trả lời. Chỉ dùng ACK có RTT trừ thời gian xử lý tại Gateway ≤80 ms để ước tính offset, giả thiết hai chiều đối xứng. Node 1/2/3 chờ lần lượt 50/250/450 ms từ khi bắt đầu đo để gửi. Đây là lịch ứng dụng, không bảo đảm khe RF.
+
+- sample_ms là thời gian cục bộ, sample_gw_ms là ước tính theo Gateway, gw_ms là lúc nhận. cycle_id là số chu kỳ gần nhất theo interval_ms. phase_ms là chênh lệch giữa sample_gw_ms và cycle_id × interval_ms. Không ghép qua lần Gateway khởi động lại.
+- sync_status là ESTIMATED khi |phase_ms| ≤ 50, LATE khi ngoài khoảng này, UNSYNCED nếu chưa có ước tính hợp lệ (ba trường chu kỳ, thời điểm quy đổi và pha là null). quality là BAD khi cảm biến lỗi, GOOD khi đo hợp lệ và ESTIMATED, còn lại UNCERTAIN. Độ lệch pha tính toán không chứng minh độ chính xác đồng hồ vật lý.
+- web/web1.html gom điểm đo đồng bộ theo mốc chu kỳ, chờ tối đa khoảng 800 ms khi thiếu node. CSV giữ mẫu gốc. Chọn ngưỡng chung trên web. Mẫu online mới nhất hợp lệ dưới ngưỡng thấp hoặc trên ngưỡng cao tạo WEB_TEMP_LOW hoặc WEB_TEMP_HIGH khi đổi trạng thái. WEB_TEMP_NORMAL ghi nhận trở lại trong khoảng. Xuất JSON hoặc CSV sự kiện để giữ cảnh báo.
